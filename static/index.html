@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Grocery ERP</title>
+<style>
+:root{--bg:#f4f6f5;--card:#fff;--ink:#1c2321;--mute:#6b7771;--line:#e3e8e5;--brand:#1f7a4d;--brand2:#e8f4ee;--red:#c0392b;--amber:#b7791f}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+button,input,select,textarea{font:inherit}
+#app{display:flex;min-height:100vh}
+nav{width:200px;background:#13251c;color:#cfe3d8;padding:14px 10px;position:sticky;top:0;height:100vh;flex-shrink:0;display:flex;flex-direction:column}
+nav h1{font-size:16px;margin:4px 8px 14px;color:#fff}
+nav a{display:block;padding:9px 12px;border-radius:8px;color:inherit;text-decoration:none;cursor:pointer;margin-bottom:2px}
+nav a:hover{background:#1d3a2c}nav a.on{background:var(--brand);color:#fff}
+nav .sp{flex:1}
+main{flex:1;padding:20px;min-width:0}
+h2{margin:0 0 14px;font-size:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
+.grid{display:grid;gap:12px}.g4{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}.g2{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
+.tile .l{color:var(--mute);font-size:12px;text-transform:uppercase;letter-spacing:.04em}.tile .v{font-size:24px;font-weight:650;margin-top:4px}.tile .s{color:var(--mute);font-size:12px}
+.bar{display:flex;align-items:flex-end;gap:8px;height:140px;margin-top:8px}.bar div{flex:1;text-align:center;font-size:11px;color:var(--mute);display:flex;flex-direction:column;justify-content:flex-end;height:100%}
+.bar i{display:block;background:var(--brand);border-radius:4px 4px 0 0;min-height:2px}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.03em;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:8px;border-bottom:1px solid var(--line);vertical-align:middle}
+tr:hover td{background:#fafcfb}
+.r{text-align:right}.mute{color:var(--mute)}.low{color:var(--red);font-weight:600}.warn{color:var(--amber);font-weight:600}
+.tw{overflow-x:auto}
+.btn{border:1px solid var(--line);background:#fff;padding:7px 12px;border-radius:8px;cursor:pointer;color:var(--ink)}
+.btn:hover{background:#f0f4f2}.btn.p{background:var(--brand);border-color:var(--brand);color:#fff}.btn.p:hover{background:#186540}
+.btn.d{color:var(--red)}.btn.sm{padding:3px 8px;font-size:12px}.btn:disabled{opacity:.5;cursor:not-allowed}
+input,select,textarea{border:1px solid #ccd5d0;border-radius:8px;padding:7px 9px;background:#fff;width:100%;color:var(--ink)}
+input:focus,select:focus,textarea:focus{outline:2px solid #9fd3b6;border-color:var(--brand)}
+label{display:block;font-size:12px;color:var(--mute);margin-bottom:3px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}.row>*{width:auto}.row .grow{flex:1;min-width:160px}
+.form{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.form .full{grid-column:1/-1}
+.ov{position:fixed;inset:0;background:rgba(10,20,15,.5);display:flex;align-items:flex-start;justify-content:center;padding:30px 12px;overflow:auto;z-index:50}
+.modal{background:#fff;border-radius:12px;padding:18px;width:100%;max-width:640px}.modal.w{max-width:900px}
+.modal h3{margin:0 0 12px}.err{color:var(--red);margin-top:8px;min-height:18px}
+.acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+#toast{position:fixed;bottom:18px;right:18px;z-index:99;display:flex;flex-direction:column;gap:8px}
+#toast div{background:#13251c;color:#fff;padding:10px 14px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.2)}#toast .e{background:var(--red)}
+.pos{display:grid;grid-template-columns:1fr 400px;gap:14px;align-items:start}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:8px;max-height:calc(100vh - 150px);overflow:auto;padding:2px}
+.pcard{border:1px solid var(--line);background:#fff;border-radius:10px;padding:9px;cursor:pointer;text-align:left}
+.pcard:hover{border-color:var(--brand);background:var(--brand2)}.pcard.out{opacity:.45}
+.pcard b{display:block;font-weight:600;font-size:13px}.pcard span{font-size:12px;color:var(--mute)}
+.cart{position:sticky;top:12px}
+.cart td,.cart th{padding:5px 4px}.cart input{padding:4px 6px}
+.tot{display:flex;justify-content:space-between;padding:3px 0}.tot.b{font-size:20px;font-weight:700;border-top:1px solid var(--line);margin-top:6px;padding-top:8px}
+.pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;background:var(--brand2);color:var(--brand)}.pill.x{background:#fbeae8;color:var(--red)}
+#login{position:fixed;inset:0;background:#13251c;display:flex;align-items:center;justify-content:center;z-index:100}
+#login form{background:#fff;padding:26px;border-radius:14px;width:320px}
+@media(max-width:860px){#app{flex-direction:column}nav{width:auto;height:auto;position:static;flex-direction:row;flex-wrap:wrap;gap:2px}nav h1{width:100%}nav .sp{display:none}.pos{grid-template-columns:1fr}.cart{position:static}.form{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div id="login" style="display:none">
+  <form id="loginForm">
+    <h2 style="margin-bottom:4px">Grocery ERP</h2><p class="mute" style="margin-top:0">Sign in to continue</p>
+    <label>Username</label><input id="lu" value="admin" autocomplete="username"><br><br>
+    <label>Password</label><input id="lp" type="password" autocomplete="current-password"><br>
+    <div class="err" id="le"></div>
+    <button class="btn p" style="width:100%">Sign in</button>
+  </form>
+</div>
+<div id="app" style="display:none">
+  <nav id="nav"></nav>
+  <main id="main"></main>
+</div>
+<div id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

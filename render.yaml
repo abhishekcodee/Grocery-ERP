@@ -1,0 +1,20 @@
+# Backend (Flask API + invoices) on Render
+services:
+  - type: web
+    name: grocery-erp-api
+    runtime: python
+    plan: starter            # SQLite needs a persistent disk, which requires a paid plan
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers 1 --threads 4 --bind 0.0.0.0:$PORT
+    healthCheckPath: /api/me
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ERP_DB
+        value: /var/data/grocery.db
+    disk:
+      name: erp-data
+      mountPath: /var/data
+      sizeGB: 1

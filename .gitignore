@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+grocery.db
+grocery.db-*
+.secret
+.env
+.vercel/

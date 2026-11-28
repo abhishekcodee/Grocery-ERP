@@ -16,11 +16,12 @@ Existing databases are upgraded automatically on start-up (new columns/tables ar
 | **Sales & Returns** | Invoice list with filters, cancel (stock + credit reversed), **partial sales returns** with credit notes (cash/UPI refund or adjust in customer account, restock or mark damaged). |
 | **Cash register** | Open with opening cash, live expected cash (cash sales, refunds, receipts, supplier payments, cash expenses), close with counted cash → short/excess, history. |
 | **Products** | Brand, category, HSN, MRP/cost/price, margin %, reorder level, expiry, **CSV import/export**, **barcode label printing** (Code 128), per-product stock history. |
-| **Stock** | Movement log, manual adjustments with reasons, **stock take** (physical count → automatic corrections). |
+| **Godowns & batches** | Multiple godowns/stores with a default; stock kept per **godown + batch** (batch no, expiry, cost). Sales, transfers and supplier returns pick **earliest-expiry-first (FEFO)** automatically; returns and cancellations go back to the original batch. Cost of goods sold uses the real batch cost. **Stock transfers** with printable challan, POS "billing from" godown per counter. Existing stock moves into a `Main Store / OPENING` batch on upgrade. |
+| **Stock** | Stock by godown, batch-wise stock & expiry, transfers, movement log (godown + batch), manual adjustments with reasons, **stock take** per godown. |
 | **Purchases** | Purchase bills (update stock, cost, optional new selling price/MRP, expiry), **purchase orders** (auto-suggest from low stock, print, receive into a bill), **returns to supplier** with debit notes. |
 | **Customers / Suppliers** | Opening balance, credit limit, loyalty points, payments, full **ledger statement** with running balance (printable), customer bill history, WhatsApp payment reminders. |
 | **Expenses** | Rent, salary, electricity… by category and payment mode. |
-| **Reports** (CSV + print) | Daily sales, by product / category / cashier / hour, payment modes, returns, top customers, **Profit & Loss**, **day book**, expenses, purchase register, dues, GST by rate, **HSN-wise GST**, stock valuation (cost & MRP), low stock, expiry, dead stock. |
+| **Reports** (CSV + print) | Daily sales, by product / category / cashier / hour, payment modes, returns, top customers, **Profit & Loss**, **day book**, expenses, purchase register, dues, GST by rate, **HSN-wise GST**, stock valuation (batch cost & MRP), stock by godown, batch-wise stock, batch-wise expiry, stock transfers, low stock, dead stock. |
 | **Users & roles** | Admin / Manager / Cashier with server-side permissions, **activity (audit) log**, database **backup download**. |
 
 ## Deploy

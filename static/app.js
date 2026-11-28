@@ -8,7 +8,14 @@ const todayStr = () => { const d = new Date(); return new Date(d - d.getTimezone
 const monthStart = () => todayStr().slice(0, 8) + '01';
 const main = $('#main');
 const N = n => document.querySelector('#main [name="' + n + '"]');
-let ME = {}, CFG = {};
+let ME = {}, CFG = {}, WH = [];
+const defWid = () => (WH.find(w => w.is_default) || WH[0] || {}).id;
+const whOpts = () => WH.map(w => [w.id, w.name]);
+/* godown picker: a real select when there are several godowns, otherwise a hidden field */
+const whField = (name, label, val, cls = '') => WH.length > 1 ? sel(name, label, whOpts(), val || defWid(), cls) : `<input type="hidden" name="${name}" value="${val || defWid() || ''}">`;
+const reloadWH = async () => { WH = await api('GET', '/api/warehouses'); };
+const daysLeft = e => e ? Math.round((new Date(e + 'T00:00') - new Date(todayStr() + 'T00:00')) / 864e5) : null;
+const expPill = e => { const d = daysLeft(e); if (d === null) return '<span class="mute">—</span>'; return `<span class="pill nc ${d < 0 ? 'x' : d <= 30 ? 'o' : 'n'}" title="${esc(e)}">${d < 0 ? 'Expired' : d === 0 ? 'Today' : esc(e) + ' · ' + d + 'd'}</span>`; };
 const ICONS = {
   dashboard: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
   pos: '<circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/>',
@@ -33,6 +40,7 @@ const ICONS = {
   alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/>',
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   basket: '<path d="m15 11-1 9M19 11l-4-7M2 11h20M3.5 11l1.6 7.4a2 2 0 0 0 2 1.6h9.8a2 2 0 0 0 2-1.6l1.7-7.4M4.5 15.5h15M5 11l4-7M9 11l1 9"/>',
+  godowns: '<path d="M22 8.35V20a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8.35A2 2 0 0 1 3.26 6.5l8-3.2a2 2 0 0 1 1.48 0l8 3.2A2 2 0 0 1 22 8.35Z"/><path d="M6 18h12M6 14h12"/><rect x="6" y="10" width="12" height="12"/>',
   clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>', whatsapp: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
 };
 const ic = (n, s = 18) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -151,7 +159,7 @@ const findProd = (prods, label) => { const v = label.trim().toLowerCase(); retur
 /* ---------- auth / shell ---------- */
 const PAGES = [
   ['Sell'], ['dashboard', 'Dashboard', 'manager'], ['pos', 'Billing (POS)', 'cashier'], ['sales', 'Sales & Returns', 'cashier'], ['register', 'Cash register', 'cashier'],
-  ['Inventory'], ['products', 'Products', 'manager'], ['stock', 'Stock', 'manager'], ['purchases', 'Purchases', 'manager'],
+  ['Inventory'], ['products', 'Products', 'manager'], ['stock', 'Stock & batches', 'manager'], ['godowns', 'Godowns', 'manager'], ['purchases', 'Purchases', 'manager'],
   ['Parties'], ['customers', 'Customers', 'cashier'], ['suppliers', 'Suppliers', 'manager'],
   ['Accounts'], ['expenses', 'Expenses', 'manager'], ['reports', 'Reports', 'manager'],
   ['Admin'], ['users', 'Users', 'admin'], ['activity', 'Activity log', 'admin'], ['settings', 'Settings', 'cashier'],
@@ -171,7 +179,7 @@ $('#loginForm').onsubmit = async e => {
   finally { clearTimeout(slow); btn.disabled = false; btn.textContent = 'Sign in'; }
 };
 async function start() {
-  [ME, CFG] = await Promise.all([api('GET', '/api/me'), api('GET', '/api/settings')]);
+  [ME, CFG, WH] = await Promise.all([api('GET', '/api/me'), api('GET', '/api/settings'), api('GET', '/api/warehouses')]);
   $('#login').style.display = 'none'; $('#app').style.display = 'flex';
   const vp = visiblePages().filter((p, i, a) => p.length > 1 || (a[i + 1] && a[i + 1].length > 1));
   const who = ME.name || ME.user;
@@ -200,7 +208,7 @@ window.addEventListener('hashchange', route);
 const PAGE_INFO = {
   dashboard: 'Your store at a glance', pos: 'Scan or tap items to bill', sales: 'Invoices, returns and credit notes',
   register: 'Open the drawer in the morning, tally it at night', products: 'Your catalogue, prices and stock levels',
-  stock: 'Every stock movement, adjustments and physical counts', purchases: 'Supplier bills, purchase orders and returns',
+  stock: 'Stock per godown and batch, expiry, transfers and physical counts', godowns: 'Your stores and warehouses, and what each one holds', purchases: 'Supplier bills, purchase orders and returns',
   customers: 'Udhaar, payments, ledgers and loyalty points', suppliers: 'What you owe, payments and ledgers',
   expenses: 'Rent, salary, bills and other running costs', reports: 'Sales, profit, GST and stock reports',
   users: 'Who can sign in and what they can do', activity: 'Who did what, and when', settings: 'Shop details, billing preferences and backups',
@@ -261,7 +269,7 @@ async function pageDashboard() {
     <div class="card s4"><div class="ch"><span>Low stock</span>${d.low_stock.length ? '<button class="btn sm" id="dpo">Create PO</button>' : ''}</div><div class="list">
       ${d.low_stock.map(p => `<div class="li"><span class="grow">${esc(p.name)}</span><span class="pill nc ${p.stock <= 0 ? 'x' : 'o'}">${qtyf(p.stock)} ${esc(p.unit)}</span><span class="sm mute nw">min ${qtyf(p.reorder)}</span></div>`).join('') || empty('All items are well stocked')}</div></div>
     <div class="card s4"><div class="ch"><span>Expiring soon</span><span class="sub">30 days</span></div><div class="list">
-      ${d.expiring.map(p => { const dl = Math.round((new Date(p.expiry) - new Date(today)) / 864e5); return `<div class="li"><span class="grow">${esc(p.name)}</span><span class="pill nc ${dl <= 7 ? 'x' : 'o'}">${dl < 0 ? 'expired' : dl === 0 ? 'today' : dl + ' days'}</span><span class="sm mute nw">${qtyf(p.stock)} left</span></div>`; }).join('') || empty('Nothing expiring soon')}</div></div>
+      ${d.expiring.map(p => { const dl = Math.round((new Date(p.expiry) - new Date(today)) / 864e5); return `<div class="li"><span class="grow">${esc(p.name)}<br><span class="sm mute">${esc(p.batch_no || 'no batch')}${WH.length > 1 ? ' · ' + esc(p.warehouse) : ''}</span></span><span class="pill nc ${dl <= 7 ? 'x' : 'o'}">${dl < 0 ? 'expired' : dl === 0 ? 'today' : dl + ' days'}</span><span class="sm mute nw">${qtyf(p.stock)} left</span></div>`; }).join('') || empty('Nothing expiring soon')}</div></div>
     <div class="card s12"><div class="ch"><span>Top udhaar</span><a class="sub" href="#customers">All customers →</a></div><div class="list">
       ${d.top_debtors.map(c => `<div class="li"><span class="grow"><b>${esc(c.name)}</b> <span class="mute sm">${esc(c.phone || '')}</span></span><span class="warn">${money(c.balance)}</span>${c.phone ? `<a class="btn sm" target="_blank" href="${waLink(c.phone, `Namaste ${c.name}, ${CFG.shop_name} par aapka ${money(c.balance)} baaki hai. Kripya jald bhugtan karein. Dhanyavaad!`)}">${ic('whatsapp', 14)} Remind</a>` : ''}</div>`).join('') || empty('No pending udhaar')}</div></div>
   </div>`;
@@ -297,7 +305,7 @@ function renderProducts() {
     list.map(p => { const ex = p.price ? p.price / (1 + p.gst / 100) : 0; const mg = ex ? ((ex - p.cost) / ex * 100) : 0;
       return `<tr><td><input type="checkbox" class="psel" value="${p.id}"></td><td>${esc(p.name)}${p.brand ? `<br><span class="mute sm">${esc(p.brand)}</span>` : ''}</td><td class="mute">${esc(p.sku)}${p.barcode ? `<br><span class="sm">${esc(p.barcode)}</span>` : ''}</td><td>${esc(p.category)}</td>
     <td class="r nw ${p.stock <= p.reorder ? 'low' : ''}">${qtyf(p.stock)} ${esc(p.unit)}</td><td class="r">${money(p.cost)}</td><td class="r">${money(p.price)}</td><td class="r mute">${money(p.mrp)}</td><td class="r ${mg < 5 ? 'warn' : ''}">${mg.toFixed(1)}%</td><td class="r">${qtyf(p.gst)}%</td><td class="mute">${esc(p.hsn)}</td><td>${esc(p.expiry)}</td>
-    <td class="r nw"><button class="btn sm" onclick="productForm(${p.id})">Edit</button> ${more(`<button onclick="adjustForm(${p.id})">Adjust stock</button><button onclick="productHistory(${p.id})">Stock history</button><button class="d" onclick="delProduct(${p.id})">Delete product</button>`)}</td></tr>`; }).join(''), 'No products found.');
+    <td class="r nw"><button class="btn sm" onclick="productForm(${p.id})">Edit</button> ${more(`<button onclick="adjustForm(${p.id})">Adjust stock</button><button onclick="productHistory(${p.id})">Batches & history</button><button class="d" onclick="delProduct(${p.id})">Delete product</button>`)}</td></tr>`; }).join(''), 'No products found.');
   $('#pall').onchange = e => $('#plist').querySelectorAll('.psel').forEach(c => c.checked = e.target.checked);
 }
 window.productForm = async id => {
@@ -310,20 +318,36 @@ window.productForm = async id => {
     ${sel('unit', 'Unit', UNITS.includes(p.unit) ? UNITS : [p.unit, ...UNITS], p.unit)}${fld('hsn', 'HSN code', p.hsn)}
     ${fld('mrp', 'MRP', p.mrp, 'number', 'step="0.01" min="0"')}${fld('cost', 'Cost price', p.cost, 'number', 'step="0.01" min="0"')}
     ${fld('price', 'Selling price (incl. GST) *', p.price, 'number', 'step="0.01" min="0" required')}${sel('gst', 'GST %', GSTS, p.gst)}
-    ${fld('reorder', 'Reorder level', p.reorder, 'number', 'step="any" min="0"')}${fld('expiry', 'Expiry date', p.expiry, 'date')}
-    ${id ? '' : fld('stock', 'Opening stock', 0, 'number', 'step="any" min="0"')}</div>`,
+    ${fld('reorder', 'Reorder level', p.reorder, 'number', 'step="any" min="0"')}${id ? `<div><label>Nearest expiry</label><p class="mute" style="margin:9px 0 0">${p.expiry ? esc(p.expiry) : '—'} · tracked per batch</p></div>` : fld('expiry', 'Expiry (opening batch)', '', 'date')}
+    ${id ? '' : fld('stock', 'Opening stock', 0, 'number', 'step="any" min="0"') + fld('batch_no', 'Opening batch no', 'OPENING') + whField('warehouse_id', 'Opening stock godown')}</div>`,
     async d => { await api(id ? 'PUT' : 'POST', '/api/products' + (id ? '/' + id : ''), d); toast('Product saved'); if ($('#plist')) loadProducts(); });
 };
 window.delProduct = guard(async id => { if (!confirm('Delete this product? Past invoices are kept.')) return; await api('DELETE', '/api/products/' + id); toast('Deleted'); loadProducts(); });
-window.adjustForm = async id => {
+window.adjustForm = async (id, wid, batchId) => {
   const list = await api('GET', '/api/products');
-  modal('Stock adjustment', `<div class="form">${sel('product_id', 'Product', list.map(p => [p.id, `${p.name} (stock ${qtyf(p.stock)})`]), id, 'full')}
-    ${fld('change', 'Change (+ add / − remove)', '', 'number', 'step="any" required')}${sel('reason', 'Reason', ['Stock count correction', 'Damaged / wastage', 'Expired', 'Self use', 'Free sample', 'Theft / loss', 'Other'], '')}</div>`,
+  const {form} = modal('Stock adjustment', `<div class="form">${sel('product_id', 'Product', list.map(p => [p.id, `${p.name} (total ${qtyf(p.stock)} ${p.unit})`]), id, 'full')}
+    ${whField('warehouse_id', 'Godown', wid)}<div class="${WH.length > 1 ? '' : 'full'}"><label>Batch</label><select name="batch_id"></select></div>
+    ${fld('change', 'Change (+ add / − remove)', '', 'number', 'step="any" required')}${sel('reason', 'Reason', ['Stock count correction', 'Damaged / wastage', 'Expired', 'Self use', 'Free sample', 'Theft / loss', 'Other'], '')}
+    <div class="full nb" style="display:none"><div class="form">${fld('batch_no', 'New batch no (optional)', '')}${fld('expiry', 'Expiry (optional)', '', 'date')}</div></div></div>`,
     async d => { await api('POST', '/api/stock/adjust', d); toast('Stock updated'); route(); });
+  const bsel = form.querySelector('[name=batch_id]');
+  const loadB = guard(async () => {
+    const bl = await api('GET', `/api/batches?product_id=${form.product_id.value}&warehouse_id=${form.warehouse_id.value}`);
+    bsel.innerHTML = '<option value="">Auto — earliest expiry first / new batch</option>' + bl.map(b => `<option value="${b.id}">${esc(b.batch_no || '(no batch no)')} · ${b.expiry ? 'exp ' + esc(b.expiry) : 'no expiry'} · ${qtyf(b.qty)} ${esc(b.unit)}</option>`).join('');
+    if (batchId) { bsel.value = batchId; batchId = null; }
+    toggle();
+  });
+  const toggle = () => { form.querySelector('.nb').style.display = +form.change.value > 0 && !bsel.value ? '' : 'none'; };
+  form.product_id.onchange = loadB; form.warehouse_id.onchange = loadB; bsel.onchange = toggle; form.change.oninput = toggle;
+  loadB();
 };
 window.productHistory = guard(async id => {
-  const p = PRODUCTS.find(x => x.id === id), log = await api('GET', '/api/stock/log?product_id=' + id);
-  modal('Stock history · ' + p.name, `<div class="tw" style="max-height:60vh;overflow:auto">${table(['Date', ['Change', 'r'], 'Reason', 'Ref'], log.map(l => `<tr><td>${esc(l.date)}</td><td class="r ${l.change < 0 ? 'low' : ''}">${l.change > 0 ? '+' : ''}${qtyf(l.change)}</td><td>${esc(l.reason)}</td><td class="mute">${esc(l.ref)}</td></tr>`).join(''))}</div>`, null, {wide: true});
+  const [log, bl] = await Promise.all([api('GET', '/api/stock/log?product_id=' + id), api('GET', '/api/batches?product_id=' + id)]);
+  const p = PRODUCTS.find(x => x.id === id) || {name: bl[0] ? bl[0].name : 'Product'};
+  modal('Batches & history · ' + p.name, `<div class="ch" style="font-weight:600;margin-bottom:8px">Batches in stock</div>
+    <div class="tw">${table(['Godown', 'Batch', 'Expiry', ['Qty', 'r'], ['Cost', 'r'], ''], bl.map(b => `<tr><td>${esc(b.warehouse)}</td><td>${esc(b.batch_no || '—')}</td><td>${expPill(b.expiry)}</td><td class="r"><b>${qtyf(b.qty)}</b> ${esc(b.unit)}</td><td class="r">${money(b.cost)}</td><td class="r"><button type="button" class="btn sm" onclick="adjustForm(${b.product_id}, ${b.warehouse_id}, ${b.id})">Adjust</button></td></tr>`).join(''), 'No stock in any godown.')}</div>
+    <div class="ch" style="font-weight:600;margin:18px 0 8px">Movements</div>
+    <div class="tw" style="max-height:40vh;overflow:auto">${table(['Date', 'Godown', 'Batch', ['Change', 'r'], 'Reason', 'Ref'], log.map(l => `<tr><td class="nw">${esc(l.date)}</td><td>${esc(l.warehouse || '')}</td><td class="mute">${esc(l.batch_no || '')}</td><td class="r ${l.change < 0 ? 'low' : 'ok'}">${l.change > 0 ? '+' : ''}${qtyf(l.change)}</td><td>${esc(l.reason)}</td><td class="mute">${esc(l.ref)}</td></tr>`).join(''))}</div>`, null, {wide: true});
 });
 function importProducts() {
   modal('Import products from CSV', `<p class="mute">First row must be headers. Columns: <code>${PCOLS.join(', ')}</code>. Existing products (same SKU) are updated; new ones are created with <code>stock</code> as opening stock.
@@ -347,22 +371,73 @@ function labelsForm() {
     async d => openWin(`/print/labels?ids=${ids.join(',')}&copies=${d.copies}`), {label: 'Open labels'});
 }
 
-/* ---------- stock ---------- */
+/* ---------- stock, batches, transfers ---------- */
 async function pageStock() {
-  main.innerHTML = '<h2>Stock</h2><div id="stabs"></div>';
-  tabs($('#stabs'), [['log', 'Movements', stockLog], ['take', 'Stock take (physical count)', stockTake]]);
+  main.innerHTML = '<h2>Stock & batches</h2><div id="stabs"></div>';
+  tabs($('#stabs'), [['godown', 'By godown', stockByGodown], ['batches', 'Batches & expiry', batchList], ['transfers', 'Transfers', transferList],
+    ['log', 'Movements', stockLog], ['take', 'Stock take', stockTake]]);
 }
+async function stockByGodown(el) {
+  const r = await api('GET', '/api/reports/stock_godown');
+  el.innerHTML = `<div class="row"><input class="grow" id="sgq" placeholder="Search product"><button class="btn" onclick="adjustForm()">Adjust stock</button>${WH.length > 1 ? '<button class="btn p" onclick="transferForm()">Transfer stock</button>' : ''}</div><div class="card tw" id="sgt"></div>
+    ${WH.length > 1 ? '' : '<p class="mute sm">Tip: add more godowns under <a href="#godowns">Godowns</a> to keep stock in several places.</p>'}`;
+  const draw = () => { const q = $('#sgq').value.toLowerCase();
+    $('#sgt').innerHTML = table(r.columns.map((c, i) => i > 1 ? [c, 'r'] : c), r.rows.filter(x => !q || x[0].toLowerCase().includes(q)).map(x => `<tr>${x.map((v, i) => i < 2 ? `<td class="${i ? 'mute' : ''}">${esc(v)}</td>` : `<td class="r ${i === x.length - 1 ? '' : v ? '' : 'mute'}">${i === x.length - 1 ? `<b>${qtyf(v)}</b>` : v ? qtyf(v) : '—'}</td>`).join('')}</tr>`).join(''), 'No products.'); };
+  $('#sgq').oninput = draw; draw();
+}
+async function batchList(el) {
+  el.innerHTML = `<div class="row"><input class="grow" id="bq" placeholder="Search product / batch">${WH.length > 1 ? `<select id="bw" style="width:auto"><option value="">All godowns</option>${whOpts().map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}</select>` : ''}
+    <select id="be" style="width:auto"><option value="">Any expiry</option><option value="0">Expired</option><option value="7">Expiring in 7 days</option><option value="30">In 30 days</option><option value="90">In 90 days</option></select></div>
+    <div class="card tw" id="bt"></div><p class="mute sm" id="bsum"></p>`;
+  let bl = [];
+  const load = guard(async () => { const w = $('#bw') ? $('#bw').value : '', e = $('#be').value;
+    bl = await api('GET', `/api/batches?warehouse_id=${w}${e !== '' ? '&expiring=' + e : ''}`); draw(); });
+  const draw = () => { const q = $('#bq').value.toLowerCase();
+    const list = bl.filter(b => !q || [b.name, b.batch_no, b.sku].join(' ').toLowerCase().includes(q));
+    $('#bt').innerHTML = table(['Product', ...(WH.length > 1 ? ['Godown'] : []), 'Batch', 'Expiry', ['Qty', 'r'], ['Cost', 'r'], ['Value', 'r'], ''], list.map(b => `<tr><td>${esc(b.name)}</td>${WH.length > 1 ? `<td>${esc(b.warehouse)}</td>` : ''}<td class="mute">${esc(b.batch_no || '—')}</td><td>${expPill(b.expiry)}</td><td class="r"><b>${qtyf(b.qty)}</b> ${esc(b.unit)}</td><td class="r">${money(b.cost)}</td><td class="r">${money(b.qty * b.cost)}</td>
+      <td class="r nw"><button class="btn sm" onclick="adjustForm(${b.product_id}, ${b.warehouse_id}, ${b.id})">Adjust</button></td></tr>`).join(''), 'No batches match.');
+    $('#bsum').textContent = `${list.length} batches · value ${money(list.reduce((a, b) => a + b.qty * b.cost, 0))}`; };
+  $('#bq').oninput = draw; $('#be').onchange = load; if ($('#bw')) $('#bw').onchange = load;
+  await load();
+}
+async function transferList(el) {
+  const list = await api('GET', '/api/stock/transfers');
+  el.innerHTML = `<div class="row"><button class="btn p" id="tnew">+ New transfer</button></div><div class="card tw">${table(['Transfer', 'Date', 'From', 'To', ['Items', 'r'], ['Value', 'r'], 'By', 'Note', ''],
+    list.map(t => `<tr><td>TRF-${t.id}</td><td class="nw">${esc(t.date)}</td><td>${esc(t.from_name)}</td><td>${esc(t.to_name)}</td><td class="r">${t.items}</td><td class="r">${money(t.value)}</td><td class="mute">${esc(t.username)}</td><td class="mute">${esc(t.note)}</td><td class="r"><button class="btn sm" onclick="openWin('/print/transfer/${t.id}')">Challan</button></td></tr>`).join(''),
+    WH.length > 1 ? 'No transfers yet.' : 'Add a second godown under Godowns to move stock between them.')}</div>`;
+  $('#tnew').onclick = () => transferForm();
+}
+window.transferForm = guard(async () => {
+  if (WH.length < 2) return toast('Add a second godown first (Godowns page)', true);
+  const from0 = defWid(), to0 = (WH.find(w => w.id !== from0) || {}).id;
+  const prods = await api('GET', '/api/products?warehouse_id=' + from0);
+  const m = modal('Transfer stock between godowns', `<div class="form">${sel('from_warehouse_id', 'From godown', whOpts(), from0)}${sel('to_warehouse_id', 'To godown', whOpts(), to0)}
+    ${fld('note', 'Note (vehicle, person…)', '', 'text', '', 'full')}</div><br>${prodDatalist(prods)}${lineHead(['batch', 'nocost'])}
+    <p class="mute sm" style="margin-top:10px">Leave batch empty to move the earliest-expiring stock first. Batch numbers and expiry dates move with the stock.</p>`, async d => {
+    const items = ed.items(); if (!items.length) throw new Error('Add at least one item');
+    const r = await api('POST', '/api/stock/transfer', {...d, items});
+    toast(r.ref + ' saved'); openWin('/print/transfer/' + r.id); route();
+  }, {wide: true, label: 'Transfer', nofocus: true});
+  const ed = lineEditor(m.form, prods, ['batch', 'nocost'], null);
+  m.form.from_warehouse_id.onchange = guard(async () => {  // show stock of the source godown on each line
+    const fresh = await api('GET', '/api/products?warehouse_id=' + m.form.from_warehouse_id.value);
+    fresh.forEach(f => { const p = prods.find(x => x.id === f.id); if (p) p.stock = f.stock; });
+    m.form.querySelectorAll('.lp').forEach(i => i.dispatchEvent(new Event('change')));
+  });
+});
 async function stockLog(el) {
   const log = await api('GET', '/api/stock/log');
-  el.innerHTML = `<div class="row"><button class="btn p" onclick="adjustForm()">Adjust stock</button><input class="grow" id="slq" placeholder="Filter by product / reason / ref"></div><div class="card tw" id="slt"></div>`;
-  const draw = () => { const q = $('#slq').value.toLowerCase(); $('#slt').innerHTML = table(['Date', 'Product', ['Change', 'r'], 'Reason', 'Ref'], log.filter(l => !q || [l.name, l.reason, l.ref].join(' ').toLowerCase().includes(q)).map(l => `<tr><td>${esc(l.date)}</td><td>${esc(l.name)}</td><td class="r ${l.change < 0 ? 'low' : ''}">${l.change > 0 ? '+' : ''}${qtyf(l.change)}</td><td>${esc(l.reason)}</td><td class="mute">${esc(l.ref)}</td></tr>`).join('')); };
+  el.innerHTML = `<div class="row"><button class="btn p" onclick="adjustForm()">Adjust stock</button><input class="grow" id="slq" placeholder="Filter by product / godown / batch / reason / ref"></div><div class="card tw" id="slt"></div>`;
+  const draw = () => { const q = $('#slq').value.toLowerCase(); $('#slt').innerHTML = table(['Date', 'Product', ...(WH.length > 1 ? ['Godown'] : []), 'Batch', ['Change', 'r'], 'Reason', 'Ref'], log.filter(l => !q || [l.name, l.warehouse, l.batch_no, l.reason, l.ref].join(' ').toLowerCase().includes(q)).map(l => `<tr><td class="nw">${esc(l.date)}</td><td>${esc(l.name)}</td>${WH.length > 1 ? `<td>${esc(l.warehouse || '')}</td>` : ''}<td class="mute">${esc(l.batch_no || '')}</td><td class="r ${l.change < 0 ? 'low' : 'ok'}">${l.change > 0 ? '+' : ''}${qtyf(l.change)}</td><td>${esc(l.reason)}</td><td class="mute">${esc(l.ref)}</td></tr>`).join('')); };
   $('#slq').oninput = draw; draw();
 }
-async function stockTake(el) {
-  const prods = await api('GET', '/api/products');
+async function stockTake(el, wid) {
+  wid = wid || defWid();
+  const prods = await api('GET', '/api/products?warehouse_id=' + wid);
   const cats = [...new Set(prods.map(p => p.category || '(none)'))].sort();
-  el.innerHTML = `<p class="mute">Count the shelf, enter the counted quantity, and save. Leave blank to skip. Differences are logged as "Stock take".</p>
-    <div class="row">${sel('stc', '', [['', 'All categories'], ...cats], '')}<input class="grow" id="stq" placeholder="Search"><button class="btn p" id="stsave">Save count</button></div><div class="card tw" id="stt"></div>`;
+  el.innerHTML = `<p class="mute">Count the shelf in one godown, enter the counted quantity and save. Leave blank to skip. Extra stock goes to a "STOCK-TAKE" batch; missing stock is removed earliest-expiry first.</p>
+    <div class="row">${WH.length > 1 ? `<select id="stw" style="width:auto">${whOpts().map(([v, t]) => `<option value="${v}" ${v == wid ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>` : ''}${sel('stc', '', [['', 'All categories'], ...cats], '')}<input class="grow" id="stq" placeholder="Search"><button class="btn p" id="stsave">Save count</button></div><div class="card tw" id="stt"></div>`;
+  if ($('#stw')) $('#stw').onchange = () => stockTake(el, +$('#stw').value);
   const counts = {};
   const draw = () => {
     const c = N('stc').value, q = $('#stq').value.toLowerCase();
@@ -374,9 +449,27 @@ async function stockTake(el) {
     const list = Object.entries(counts).filter(([, v]) => v !== '').map(([id, v]) => ({product_id: +id, counted: v}));
     if (!list.length) return toast('Enter at least one counted quantity', true);
     if (!confirm(`Save counts for ${list.length} product(s)?`)) return;
-    const r = await api('POST', '/api/stock/take', {counts: list});
-    toast(`${r.changed} product(s) corrected`); route();
+    const r = await api('POST', '/api/stock/take', {counts: list, warehouse_id: wid});
+    toast(`${r.changed} product(s) corrected`); stockTake(el, wid);
   });
+}
+
+/* ---------- godowns ---------- */
+async function pageGodowns() {
+  await reloadWH();
+  main.innerHTML = `<h2>Godowns</h2><div class="row"><button class="btn p" id="gadd">+ Add godown</button>${WH.length > 1 ? '<button class="btn" onclick="transferForm()">Transfer stock</button>' : ''}</div>
+    <div class="grid g4">${WH.map(w => `<div class="card"><div class="ch"><span style="display:flex;align-items:center;gap:10px"><span class="kpi" style="padding:0;border:0;box-shadow:none;background:none"><span class="chip">${ic('godowns')}</span></span>${esc(w.name)}</span>${w.is_default ? '<span class="pill">Default</span>' : ''}</div>
+      <p class="mute sm" style="margin:-4px 0 12px">${esc([w.code, w.address].filter(Boolean).join(' · ') || 'No address')}</p>
+      <div class="tot"><span>Products in stock</span><b>${w.items}</b></div><div class="tot"><span>Stock value (cost)</span><b>${money(w.value)}</b></div>
+      <div class="acts" style="justify-content:flex-start;margin-top:12px"><button class="btn sm" data-e="${w.id}">Edit</button>${w.is_default ? '' : `<button class="btn sm" data-def="${w.id}">Make default</button><button class="btn sm d" data-del="${w.id}">Remove</button>`}</div></div>`).join('')}</div>
+    <p class="mute sm" style="margin-top:14px">The default godown is used for billing and purchases unless you pick another. Each billing counter can choose its own godown on the POS screen.</p>`;
+  const form = w => { w = w || {};
+    modal(w.id ? 'Edit godown' : 'New godown', `<div class="form">${fld('name', 'Name *', w.name, 'text', 'required placeholder="e.g. Back Godown"', 'full')}${fld('code', 'Short code', w.code, 'text', 'placeholder="e.g. BG"')}${sel('is_default', 'Default for billing', [['0', 'No'], ['1', 'Yes']], w.is_default ? '1' : '0')}${fld('address', 'Address', w.address, 'text', '', 'full')}</div>`,
+      async d => { await api(w.id ? 'PUT' : 'POST', '/api/warehouses' + (w.id ? '/' + w.id : ''), d); toast('Godown saved'); route(); }); };
+  $('#gadd').onclick = () => form();
+  main.querySelectorAll('[data-e]').forEach(b => b.onclick = () => form(WH.find(w => w.id == b.dataset.e)));
+  main.querySelectorAll('[data-def]').forEach(b => b.onclick = guard(async () => { const w = WH.find(x => x.id == b.dataset.def); await api('PUT', '/api/warehouses/' + w.id, {...w, is_default: 1}); toast(w.name + ' is now the default'); route(); }));
+  main.querySelectorAll('[data-del]').forEach(b => b.onclick = guard(async () => { const w = WH.find(x => x.id == b.dataset.del); if (!confirm('Remove ' + w.name + '?')) return; await api('DELETE', '/api/warehouses/' + w.id); toast('Removed'); route(); }));
 }
 
 /* ---------- purchases, POs, purchase returns ---------- */
@@ -392,7 +485,7 @@ async function purchaseList(el) {
 }
 window.viewPurchase = guard(async id => {
   const p = await api('GET', '/api/purchases/' + id);
-  modal('PUR-' + id + ' · ' + p.supplier, `<p class="mute">Date ${esc(p.date)} · Bill ${esc(p.bill_no || '-')} ${p.note ? '· ' + esc(p.note) : ''}</p>${table(['Item', ['Qty', 'r'], ['Cost', 'r'], 'Expiry', ['Amount', 'r']], p.items.map(i => `<tr><td>${esc(i.name)}</td><td class="r">${qtyf(i.qty)} ${esc(i.unit)}</td><td class="r">${money(i.cost)}</td><td>${esc(i.expiry)}</td><td class="r">${money(i.qty * i.cost)}</td></tr>`).join(''))}<p class="r"><b>Total ${money(p.total)}</b> · Paid ${money(p.paid)} (${esc(p.paid_mode)})</p>`, null, {wide: true});
+  modal('PUR-' + id + ' · ' + p.supplier, `<p class="mute">Date ${esc(p.date)} · Bill ${esc(p.bill_no || '-')}${p.warehouse ? ' · into ' + esc(p.warehouse) : ''} ${p.note ? '· ' + esc(p.note) : ''}</p>${table(['Item', 'Batch', ['Qty', 'r'], ['Cost', 'r'], 'Expiry', ['Amount', 'r']], p.items.map(i => `<tr><td>${esc(i.name)}</td><td class="mute">${esc(i.batch_no || '-')}</td><td class="r">${qtyf(i.qty)} ${esc(i.unit)}</td><td class="r">${money(i.cost)}</td><td>${esc(i.expiry)}</td><td class="r">${money(i.qty * i.cost)}</td></tr>`).join(''))}<p class="r"><b>Total ${money(p.total)}</b> · Paid ${money(p.paid)} (${esc(p.paid_mode)})</p>`, null, {wide: true});
 });
 /* generic line-items editor used by purchase / PO / supplier return forms */
 function lineEditor(form, prods, cols, init) {
@@ -402,9 +495,10 @@ function lineEditor(form, prods, cols, init) {
   const add = (pre = {}) => {
     const tr = document.createElement('tr'); tr.className = 'ln';
     const prod = pre.product_id ? prods.find(p => p.id === pre.product_id) : null;
-    tr.innerHTML = `<td>${productPicker(prods, 'lp', prod)}<div class="sm mute li"></div></td><td><input class="lq" type="number" step="any" min="0" value="${pre.qty ?? ''}"></td><td><input class="lc" type="number" step="0.01" min="0" value="${pre.cost ?? ''}"></td>` +
+    tr.innerHTML = `<td>${productPicker(prods, 'lp', prod)}<div class="sm mute li"></div></td><td><input class="lq" type="number" step="any" min="0" value="${pre.qty ?? ''}"></td><td ${cols.includes('nocost') ? 'hidden' : ''}><input class="lc" type="number" step="0.01" min="0" value="${pre.cost ?? ''}"></td>` +
+      (cols.includes('batch') ? `<td><input class="lb" placeholder="${cols.includes('price') ? 'Batch no' : 'auto'}" value="${esc(pre.batch_no || '')}"></td>` : '') +
       (cols.includes('price') ? `<td><input class="lpr" type="number" step="0.01" min="0" placeholder="same"></td><td><input class="lm" type="number" step="0.01" min="0" placeholder="same"></td>` : '') +
-      (cols.includes('expiry') ? `<td><input class="le" type="date"></td>` : '') + `<td class="r la">₹0.00</td><td><button type="button" class="btn sm d">✕</button></td>`;
+      (cols.includes('expiry') ? `<td><input class="le" type="date" value="${esc(pre.expiry || '')}"></td>` : '') + `<td class="r la" ${cols.includes('nocost') ? 'hidden' : ''}>₹0.00</td><td><button type="button" class="btn sm d">✕</button></td>`;
     const inp = tr.querySelector('.lp');
     const pick = () => { const p = findProd(prods, inp.value); tr.dataset.pid = p ? p.id : ''; tr.querySelector('.li').textContent = p ? `Stock ${qtyf(p.stock)} ${p.unit} · last cost ${money(p.cost)} · price ${money(p.price)}` : (inp.value ? 'Not found - pick from the list' : '');
       if (p) { inp.value = pLabel(p); const c = tr.querySelector('.lc'); if (c.value === '') c.value = p.cost; } calc(); };
@@ -417,17 +511,17 @@ function lineEditor(form, prods, cols, init) {
   form.querySelector('.ladd').onclick = () => add().querySelector('.lp').focus();
   (init && init.length ? init : [{}]).forEach(add);
   return {add, calc, items: () => [...tbl.querySelectorAll('tr.ln')].map(tr => ({product_id: tr.dataset.pid, qty: tr.querySelector('.lq').value, cost: tr.querySelector('.lc').value,
-    price: tr.querySelector('.lpr') ? tr.querySelector('.lpr').value : '', mrp: tr.querySelector('.lm') ? tr.querySelector('.lm').value : '', expiry: tr.querySelector('.le') ? tr.querySelector('.le').value : ''}))
+    price: tr.querySelector('.lpr') ? tr.querySelector('.lpr').value : '', mrp: tr.querySelector('.lm') ? tr.querySelector('.lm').value : '', expiry: tr.querySelector('.le') ? tr.querySelector('.le').value : '', batch_no: tr.querySelector('.lb') ? tr.querySelector('.lb').value.trim() : ''}))
     .filter(i => i.qty || i.product_id).map(i => { if (!i.product_id) throw new Error('Pick a valid product on every line'); return i; })};
 }
-const lineHead = cols => `<div class="tw"><table class="lines"><tr><th>Product</th><th style="width:90px">Qty</th><th style="width:100px">Unit cost</th>${cols.includes('price') ? '<th style="width:100px">New sell price</th><th style="width:90px">New MRP</th>' : ''}${cols.includes('expiry') ? '<th style="width:140px">Expiry</th>' : ''}<th class="r" style="width:90px">Amount</th><th></th></tr></table></div>
-  <button type="button" class="btn sm ladd">+ Add line</button> <b style="float:right" class="ltotal">Total ₹0.00</b>`;
+const lineHead = cols => `<div class="tw"><table class="lines"><tr><th>Product</th><th style="width:90px">Qty</th>${cols.includes('nocost') ? '' : '<th style="width:100px">Unit cost</th>'}${cols.includes('batch') ? `<th style="width:110px">${cols.includes('price') ? 'Batch no' : 'Batch (optional)'}</th>` : ''}${cols.includes('price') ? '<th style="width:100px">New sell price</th><th style="width:90px">New MRP</th>' : ''}${cols.includes('expiry') ? '<th style="width:140px">Expiry</th>' : ''}${cols.includes('nocost') ? '' : '<th class="r" style="width:90px">Amount</th>'}<th></th></tr></table></div>
+  <button type="button" class="btn sm ladd">+ Add line</button> <b style="float:right${cols.includes('nocost') ? ';display:none' : ''}" class="ltotal">Total ₹0.00</b>`;
 async function purchaseForm(po) {
   const [sups, prods] = await Promise.all([api('GET', '/api/suppliers'), api('GET', '/api/products')]);
   if (!sups.length) return toast('Add a supplier first', true);
-  const cols = ['price', 'expiry'];
+  const cols = ['batch', 'price', 'expiry'];
   const m = modal(po ? `Receive PO-${po.id} · ${po.supplier}` : 'New purchase', `<div class="form f4">${sel('supplier_id', 'Supplier', sups.map(s => [s.id, s.name]), po ? po.supplier_id : '')}${fld('bill_no', 'Supplier bill no', '')}
-    ${fld('date', 'Date', todayStr(), 'date')}${fld('note', 'Note', '')}${fld('paid', 'Amount paid now', 0, 'number', 'step="0.01" min="0"')}${sel('paid_mode', 'Paid by', ['cash', 'upi', 'bank', 'card'], 'cash')}</div><br>
+    ${fld('date', 'Date', todayStr(), 'date')}${fld('note', 'Note', '')}${fld('paid', 'Amount paid now', 0, 'number', 'step="0.01" min="0"')}${sel('paid_mode', 'Paid by', ['cash', 'upi', 'bank', 'card'], 'cash')}${whField('warehouse_id', 'Receive into godown')}</div><br>
     ${prodDatalist(prods)}${lineHead(cols)}`,
     async (d) => {
       const items = ed.items();
@@ -468,12 +562,12 @@ async function preturnList(el) {
     const [sups, prods] = await Promise.all([api('GET', '/api/suppliers'), api('GET', '/api/products')]);
     if (!sups.length) return toast('Add a supplier first', true);
     const m = modal('Return goods to supplier', `<div class="form">${sel('supplier_id', 'Supplier', sups.map(s => [s.id, `${s.name} (you owe ${money(s.balance)})`]), '')}${sel('refund_mode', 'Settlement', [['adjust', 'Reduce what I owe (adjust in account)'], ['cash', 'Supplier refunds cash'], ['upi', 'Supplier refunds UPI'], ['bank', 'Supplier refunds bank']], 'adjust')}
-      ${fld('note', 'Reason / note', '', 'text', 'placeholder="Damaged, expired, wrong item…"', 'full')}</div><br>${prodDatalist(prods)}${lineHead([])}`, async d => {
+      ${whField('warehouse_id', 'Return from godown')}${fld('note', 'Reason / note', '', 'text', 'placeholder="Damaged, expired, wrong item…"', 'full')}</div><br>${prodDatalist(prods)}${lineHead(['batch'])}`, async d => {
       const items = ed.items(); if (!items.length) throw new Error('Add at least one item');
       const r = await api('POST', '/api/purchase-returns', {...d, items});
       toast(r.dn_no + ' saved, stock reduced'); openWin('/print/debit-note/' + r.id); route();
     }, {wide: true, label: 'Save return', nofocus: true});
-    const ed = lineEditor(m.form, prods, [], null);
+    const ed = lineEditor(m.form, prods, ['batch'], null);
   });
 }
 
@@ -613,7 +707,7 @@ async function pageRegister() {
 const REPORTS = [['Sales', [['sales_daily', 'Daily sales'], ['sales_product', 'Sales by product'], ['sales_category', 'Sales by category'], ['sales_cashier', 'Sales by cashier'], ['sales_hourly', 'Sales by hour'], ['payment_modes', 'Payment modes'], ['returns', 'Sales returns'], ['top_customers', 'Top customers']]],
   ['Accounts', [['pnl', 'Profit & Loss'], ['daybook', 'Day book (cash/bank in-out)'], ['expenses', 'Expenses by category'], ['purchases', 'Purchase register'], ['customer_dues', 'Customer dues'], ['supplier_dues', 'Supplier dues']]],
   ['GST', [['gst', 'GST summary (by rate)'], ['gst_hsn', 'HSN-wise summary']]],
-  ['Stock', [['stock_valuation', 'Stock valuation'], ['low_stock', 'Low stock'], ['expiry', 'Expiry list'], ['dead_stock', 'Dead stock (not sold in period)']]]];
+  ['Stock', [['stock_valuation', 'Stock valuation'], ['stock_godown', 'Stock by godown'], ['batches', 'Batch-wise stock'], ['expiry', 'Expiry list (batch-wise)'], ['transfers', 'Stock transfers'], ['low_stock', 'Low stock'], ['dead_stock', 'Dead stock (not sold in period)']]]];
 async function pageReports() {
   main.innerHTML = `<h2>Reports</h2><div class="row"><select name="rk" style="width:auto">${REPORTS.map(([g, l]) => `<optgroup label="${g}">${l.map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</optgroup>`).join('')}</select>
     <select id="rq" style="width:auto"><option value="">Quick range…</option><option value="today">Today</option><option value="yday">Yesterday</option><option value="7">Last 7 days</option><option value="month">This month</option><option value="lmonth">Last month</option><option value="fy">This financial year</option></select>
@@ -679,10 +773,13 @@ async function pageSettings() {
 /* ---------- POS ---------- */
 const POS = {cart: [], products: [], customers: [], cat: '', holdId: null};
 async function pagePOS() {
-  [POS.products, POS.customers, CFG] = await Promise.all([api('GET', '/api/products'), api('GET', '/api/customers'), api('GET', '/api/settings')]);
+  let saved = null; try { saved = +localStorage.getItem('pos_wid'); } catch (e) {}
+  POS.wid = WH.find(w => w.id === saved) ? saved : defWid();
+  [POS.products, POS.customers, CFG] = await Promise.all([api('GET', '/api/products?warehouse_id=' + (POS.wid || '')), api('GET', '/api/customers'), api('GET', '/api/settings')]);
   const holds = await api('GET', '/api/holds');
   const cats = [...new Set(POS.products.map(p => p.category).filter(Boolean))].sort();
   main.innerHTML = `<div class="pos"><div><div class="row"><input class="grow" id="ps" placeholder="Search items or scan barcode / SKU  ·  F2" autocomplete="off">
+    ${WH.length > 1 ? `<select id="pwh" style="width:auto" title="Billing from godown">${WH.map(w => `<option value="${w.id}" ${w.id === POS.wid ? 'selected' : ''}>Billing from: ${esc(w.name)}</option>`).join('')}</select>` : ''}
     <button class="btn" id="pholds">${ic('clock', 16)} Held bills (${holds.length})</button></div>
     <div class="chips"><button class="chip ${POS.cat ? '' : 'on'}" data-c="">All</button>${cats.map(c => `<button class="chip ${POS.cat === c ? 'on' : ''}" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div><div class="pgrid" id="pg"></div></div>
   <div class="card cart" id="cartbox"><div class="chead">${ic('pos')}<span class="grow">Current bill</span>${POS.holdId ? '<span class="pill o">resumed</span>' : ''}<span class="badge" id="ccount">0</span></div>
@@ -724,13 +821,17 @@ async function pagePOS() {
     N('pc').insertAdjacentHTML('beforeend', `<option value="${c.id}">${esc(c.name + (c.phone ? ' · ' + c.phone : ''))}</option>`); N('pc').value = c.id; posRender(); toast('Customer added');
   });
   if (POS.restore) { const d = POS.restore; POS.restore = null; N('pc').value = d.customer_id || ''; N('pd').value = d.discount || ''; }
+  if ($('#pwh')) $('#pwh').onchange = () => {
+    if (POS.cart.length && !confirm('Switching godown will clear the current bill. Continue?')) { $('#pwh').value = POS.wid; return; }
+    POS.cart = []; POS.holdId = null; try { localStorage.setItem('pos_wid', $('#pwh').value); } catch (e) {} pagePOS();
+  };
   $('#cartbar').onclick = () => $('#cartbox').scrollIntoView({behavior: 'smooth', block: 'start'});
   posGrid(); posRender(); if (matchMedia('(min-width: 961px)').matches) search.focus();
 }
 const hue = s => { let h = 0; for (const c of String(s || '')) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
 const posFilter = q => POS.products.filter(p => (!POS.cat || p.category === POS.cat) && (!q || (p.name + ' ' + p.sku + ' ' + (p.barcode || '') + ' ' + p.category + ' ' + (p.brand || '')).toLowerCase().includes(q)));
 function posGrid() {
-  const list = posFilter($('#ps').value.trim().toLowerCase()).slice(0, 120);
+  const list = posFilter($('#ps').value.trim().toLowerCase()).sort((x, y) => (x.stock <= 0) - (y.stock <= 0)).slice(0, 120);  // in-stock items first
   $('#pg').innerHTML = list.map(p => `<button class="pcard ${p.stock <= 0 ? 'out' : ''}" data-id="${p.id}"><span class="pav" style="--h:${hue(p.category)}">${esc((p.name[0] || '?').toUpperCase())}</span>
     <span class="st ${p.stock <= 0 ? 'no' : p.stock <= p.reorder ? 'lo' : ''}">${p.stock <= 0 ? 'Out' : qtyf(p.stock) + ' ' + esc(p.unit)}</span><b>${esc(p.name)}</b>
     <span class="pr"><strong>${money(p.price)}</strong>${p.mrp > p.price ? `<s>${money(p.mrp)}</s>` : ''}<span class="u">/ ${esc(p.unit)}</span></span></button>`).join('') || `<div class="empty" style="grid-column:1/-1">${ic('inbox', 30)}<p>No items match your search</p></div>`;
@@ -801,7 +902,7 @@ const posCheckout = guard(async () => {
   const btn = $('#pco'); btn.disabled = true;
   try {
     const t = posTotals();
-    const r = await api('POST', '/api/sales', {items: POS.cart.map(l => ({product_id: l.id, qty: l.qty})), customer_id: N('pc').value || null,
+    const r = await api('POST', '/api/sales', {items: POS.cart.map(l => ({product_id: l.id, qty: l.qty})), customer_id: N('pc').value || null, warehouse_id: POS.wid,
       payment_mode: POS.mode, discount: t.disc, paid: N('pp').value || 0, redeem_points: t.pts || 0, hold_id: POS.holdId,
       split: {cash: N('sc').value, upi: N('su').value, card: N('sk').value}});
     const tend = POS.mode === 'cash' && N('ptend').value !== '' ? +N('ptend').value - r.total : null;
@@ -841,7 +942,7 @@ document.addEventListener('keydown', e => {
 
 const PAGE = {dashboard: pageDashboard, pos: pagePOS, products: pageProducts, purchases: pagePurchases, sales: pageSales, register: pageRegister,
   customers: partyPage('customers', 'Customer', 'Receive payment'), suppliers: partyPage('suppliers', 'Supplier', 'Pay supplier'),
-  stock: pageStock, expenses: pageExpenses, reports: pageReports, users: pageUsers, activity: pageActivity, settings: pageSettings};
+  stock: pageStock, godowns: pageGodowns, expenses: pageExpenses, reports: pageReports, users: pageUsers, activity: pageActivity, settings: pageSettings};
 
 (async () => {
   try { await start(); } catch (e) { showLogin(); }

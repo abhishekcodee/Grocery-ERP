@@ -81,7 +81,16 @@ CREATE TABLE IF NOT EXISTS holds(id INTEGER PRIMARY KEY, label TEXT, data TEXT, 
 CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY, party_type TEXT, party_id INTEGER, date TEXT, kind TEXT,
   ref TEXT DEFAULT '', debit REAL DEFAULT 0, credit REAL DEFAULT 0, note TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts TEXT, user TEXT, action TEXT, detail TEXT DEFAULT '');
-CREATE TABLE IF NOT EXISTS stock_log(id INTEGER PRIMARY KEY, product_id INTEGER, change REAL, reason TEXT, ref TEXT, date TEXT);
+CREATE TABLE IF NOT EXISTS stock_log(id INTEGER PRIMARY KEY, product_id INTEGER, change REAL, reason TEXT, ref TEXT, date TEXT,
+  warehouse_id INTEGER, batch_id INTEGER);
+CREATE TABLE IF NOT EXISTS warehouses(id INTEGER PRIMARY KEY, name TEXT NOT NULL, code TEXT DEFAULT '', address TEXT DEFAULT '',
+  is_default INTEGER DEFAULT 0, active INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL, warehouse_id INTEGER NOT NULL,
+  batch_no TEXT DEFAULT '', expiry TEXT DEFAULT '', cost REAL DEFAULT 0, qty REAL DEFAULT 0, created_at TEXT);
+CREATE TABLE IF NOT EXISTS sale_item_batches(id INTEGER PRIMARY KEY, sale_item_id INTEGER, batch_id INTEGER, qty REAL, returned REAL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS transfers(id INTEGER PRIMARY KEY, from_wid INTEGER, to_wid INTEGER, date TEXT, note TEXT DEFAULT '', user_id INTEGER);
+CREATE TABLE IF NOT EXISTS transfer_items(id INTEGER PRIMARY KEY, transfer_id INTEGER, product_id INTEGER, batch_no TEXT DEFAULT '',
+  expiry TEXT DEFAULT '', qty REAL, cost REAL);
 CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY, party_type TEXT, party_id INTEGER, amount REAL, mode TEXT, date TEXT,
   note TEXT DEFAULT '', user_id INTEGER);
 """
@@ -94,6 +103,8 @@ CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode);
 CREATE INDEX IF NOT EXISTS idx_salepay_sale ON sale_payments(sale_id);
 CREATE INDEX IF NOT EXISTS idx_sri_item ON sale_return_items(sale_item_id);
 CREATE INDEX IF NOT EXISTS idx_ledger_party ON ledger(party_type, party_id);
+CREATE INDEX IF NOT EXISTS idx_batches_pw ON batches(product_id, warehouse_id);
+CREATE INDEX IF NOT EXISTS idx_sib_item ON sale_item_batches(sale_item_id);
 """
 
 # columns added after the first release; added to existing databases on start-up
@@ -106,7 +117,11 @@ MIGRATE_COLS = {
               ("points_redeemed", "REAL DEFAULT 0"), ("points_value", "REAL DEFAULT 0"), ("cancelled_at", "TEXT DEFAULT ''")],
     "sale_items": [("mrp", "REAL DEFAULT 0"), ("hsn", "TEXT DEFAULT ''")],
     "payments": [("user_id", "INTEGER")],
+    "stock_log": [("warehouse_id", "INTEGER"), ("batch_id", "INTEGER")],
+    "purchase_items": [("batch_no", "TEXT DEFAULT ''")],
 }
+for _t in ("sales", "purchases", "purchase_returns"):
+    MIGRATE_COLS.setdefault(_t, []).append(("warehouse_id", "INTEGER"))
 
 DEFAULT_SETTINGS = {"shop_name": "My Grocery Store", "shop_address": "Main Market Road", "shop_phone": "",
                     "shop_gstin": "", "invoice_footer": "Thank you! Visit again.", "round_off": "1",
@@ -224,8 +239,113 @@ def audit(action, detail=""):
     db().execute("INSERT INTO audit(ts,user,action,detail) VALUES(?,?,?,?)", (now(), user, action, str(detail)[:500]))
 
 
-def log_stock(pid, change, reason, ref=""):
-    db().execute("INSERT INTO stock_log(product_id,change,reason,ref,date) VALUES(?,?,?,?,?)", (pid, change, reason, ref, now()))
+def log_stock(pid, change, reason, ref="", wid=None, bid=None):
+    db().execute("INSERT INTO stock_log(product_id,change,reason,ref,date,warehouse_id,batch_id) VALUES(?,?,?,?,?,?,?)",
+                 (pid, change, reason, ref, now(), wid, bid))
+
+
+# ---- godown / batch stock. products.stock and products.expiry are kept as totals derived from batches.
+def default_wid():
+    w = one("SELECT id FROM warehouses WHERE active=1 ORDER BY is_default DESC, id LIMIT 1")
+    if not w:
+        raise ApiError("No active godown - add one under Godowns")
+    return w["id"]
+
+
+def get_wid(v):
+    if v in (None, "", 0, "0"):
+        return default_wid()
+    w = one("SELECT id FROM warehouses WHERE id=? AND active=1", (v,))
+    if not w:
+        raise ApiError("Godown not found")
+    return w["id"]
+
+
+def wh_name(wid):
+    w = one("SELECT name FROM warehouses WHERE id=?", (wid,))
+    return w["name"] if w else "?"
+
+
+def wstock(pid, wid):
+    return val("SELECT SUM(qty) FROM batches WHERE product_id=? AND warehouse_id=?", (pid, wid))
+
+
+def refresh_product(pid):
+    db().execute("""UPDATE products SET stock=ROUND((SELECT COALESCE(SUM(qty),0) FROM batches WHERE product_id=?),3),
+                    expiry=COALESCE((SELECT MIN(expiry) FROM batches WHERE product_id=? AND qty>0.0000001 AND expiry<>''),'')
+                    WHERE id=?""", (pid, pid, pid))
+
+
+def find_batch(pid, wid, batch_no):
+    """Batch by number in a godown (for supplier returns / transfers). Empty batch_no means automatic (FEFO)."""
+    batch_no = str(batch_no or "").strip()
+    if not batch_no:
+        return None
+    b = one("SELECT * FROM batches WHERE product_id=? AND warehouse_id=? AND batch_no=? AND qty>0 ORDER BY expiry, id LIMIT 1",
+            (pid, wid, batch_no))
+    if not b:
+        raise ApiError("Batch %s not found in %s" % (batch_no, wh_name(wid)))
+    return b["id"]
+
+
+def add_stock(pid, wid, qty, reason, ref="", batch_no="", expiry="", cost=None, batch_id=None):
+    """Put stock into a batch (existing batch_id, or matched/created by batch_no + expiry). Returns the batch id."""
+    if qty <= 0:
+        return None
+    if batch_id:
+        b = one("SELECT * FROM batches WHERE id=? AND product_id=?", (batch_id, pid))
+        if not b:
+            raise ApiError("Batch not found")
+        wid = b["warehouse_id"]
+    else:
+        batch_no, expiry = str(batch_no or "").strip(), str(expiry or "").strip()
+        b = one("SELECT * FROM batches WHERE product_id=? AND warehouse_id=? AND batch_no=? AND expiry=? ORDER BY id LIMIT 1",
+                (pid, wid, batch_no, expiry))
+    if b:
+        if cost is not None and b["qty"] + qty > 0:  # weighted average cost inside a batch
+            db().execute("UPDATE batches SET cost=ROUND((MAX(qty,0)*cost + ?*?)/(MAX(qty,0)+?),4) WHERE id=?", (qty, cost, qty, b["id"]))
+        db().execute("UPDATE batches SET qty=ROUND(qty+?,6) WHERE id=?", (qty, b["id"]))
+        bid = b["id"]
+    else:
+        if cost is None:
+            cost = val("SELECT cost FROM products WHERE id=?", (pid,))
+        bid = db().execute("INSERT INTO batches(product_id,warehouse_id,batch_no,expiry,cost,qty,created_at) VALUES(?,?,?,?,?,?,?)",
+                           (pid, wid, batch_no, expiry, cost, qty, now())).lastrowid
+    log_stock(pid, qty, reason, ref, wid, bid)
+    refresh_product(pid)
+    return bid
+
+
+def take_stock(pid, wid, qty, reason, ref="", batch_id=None):
+    """Remove stock from a godown, first-expiry-first-out (batches without expiry last, then oldest).
+    Returns [(batch_id, qty, cost)]."""
+    if qty <= 0:
+        return []
+    if batch_id:
+        bl = rows("SELECT * FROM batches WHERE id=? AND product_id=? AND qty>0", (batch_id, pid))
+        if bl:
+            wid = bl[0]["warehouse_id"]
+    else:
+        bl = rows("""SELECT * FROM batches WHERE product_id=? AND warehouse_id=? AND qty>0.0000001
+                     ORDER BY CASE WHEN expiry='' THEN 1 ELSE 0 END, expiry, id""", (pid, wid))
+    have = sum(b["qty"] for b in bl)
+    if qty > have + 1e-9:
+        p = one("SELECT name, unit FROM products WHERE id=?", (pid,)) or {"name": "item", "unit": ""}
+        raise ApiError("Not enough stock of %s in %s%s (available %g %s)" % (
+            p["name"], wh_name(wid), " batch " + (bl[0]["batch_no"] or "-") if batch_id and bl else "", round(have, 3), p["unit"]))
+    left, out = qty, []
+    for b in bl:
+        t = min(b["qty"], left)
+        if t <= 1e-12:
+            continue
+        db().execute("UPDATE batches SET qty=ROUND(qty-?,6) WHERE id=?", (t, b["id"]))
+        log_stock(pid, -t, reason, ref, wid, b["id"])
+        out.append((b["id"], t, b["cost"]))
+        left -= t
+        if left <= 1e-9:
+            break
+    refresh_product(pid)
+    return out
 
 
 def party_post(ptype, pid, delta, kind, ref="", note=""):
@@ -269,6 +389,16 @@ def init_db():
         c.execute("INSERT OR REPLACE INTO settings VALUES('migrated_v2','1')")
     if fresh:
         seed(c)
+    if not c.execute("SELECT 1 FROM warehouses").fetchone():
+        c.execute("INSERT INTO warehouses(name,code,is_default) VALUES('Main Store','MAIN',1)")
+    if not c.execute("SELECT 1 FROM settings WHERE key='migrated_v3'").fetchone():
+        # move existing stock into an OPENING batch in the default godown
+        wid = c.execute("SELECT id FROM warehouses WHERE is_default=1 ORDER BY id LIMIT 1").fetchone()[0]
+        c.execute("""INSERT INTO batches(product_id,warehouse_id,batch_no,expiry,cost,qty,created_at)
+                     SELECT id, ?, 'OPENING', COALESCE(expiry,''), cost, stock, ? FROM products
+                     WHERE stock>0 AND id NOT IN (SELECT product_id FROM batches)""", (wid, ts))
+        c.execute("UPDATE stock_log SET warehouse_id=? WHERE warehouse_id IS NULL", (wid,))
+        c.execute("INSERT OR REPLACE INTO settings VALUES('migrated_v3','1')")
     c.close()
 
 
@@ -316,7 +446,7 @@ def seed(c):
 # ---------------------------------------------------------------- auth & roles
 # what a cashier may do; managers may do everything except ADMIN_ONLY; admins everything
 CASHIER_RULES = [
-    ("GET", r"^/api/(me|products|settings|customers|customers/\d+/(statement|payments)|sales|sales/\d+|register|holds)$"),
+    ("GET", r"^/api/(me|products|settings|warehouses|customers|customers/\d+/(statement|payments)|sales|sales/\d+|register|holds)$"),
     ("POST", r"^/api/(logout|change-password|customers|customers/\d+/payment|sales|holds|register/(open|close))$"),
     ("DELETE", r"^/api/holds/\d+$"),
     ("GET", r"^/(invoice|print/(invoice|credit-note))/"),
@@ -477,6 +607,7 @@ def backup():
 def get_settings():
     s = cfg()
     s.pop("migrated_v2", None)
+    s.pop("migrated_v3", None)
     return jsonify(s)
 
 
@@ -512,16 +643,17 @@ def product_payload(d):
 
 
 PCOLS = ["sku", "barcode", "name", "category", "unit", "mrp", "cost", "price", "gst", "reorder", "expiry", "hsn", "brand"]
+PCOLS_EDIT = [c for c in PCOLS if c != "expiry"]  # expiry is derived from batches
 
 
-def _product_insert(p, stock):
+def _product_insert(p, stock, wid=None, batch_no="OPENING"):
     cur = db().execute("INSERT INTO products(%s,stock) VALUES(%s)" % (",".join(PCOLS), ",".join("?" * (len(PCOLS) + 1))),
-                       [p[c] for c in PCOLS] + [stock])
+                       [p[c] for c in PCOLS] + [0])
     pid = cur.lastrowid
     if not p["sku"]:
         db().execute("UPDATE products SET sku=? WHERE id=?", ("P%05d" % pid, pid))
     if stock:
-        log_stock(pid, stock, "Opening stock")
+        add_stock(pid, wid or default_wid(), stock, "Opening stock", "", batch_no or "OPENING", p["expiry"], p["cost"])
     return pid
 
 
@@ -534,7 +666,13 @@ def products_list():
         args += ["%" + q + "%"] * 5
     if request.args.get("low"):
         sql += " AND stock <= reorder"
-    return jsonify(rows(sql + " ORDER BY name", args))
+    out = rows(sql + " ORDER BY name", args)
+    if request.args.get("warehouse_id"):  # stock in one godown (POS, stock take)
+        wid = get_wid(request.args["warehouse_id"])
+        ws = {r["product_id"]: r["q"] for r in rows("SELECT product_id, ROUND(SUM(qty),3) q FROM batches WHERE warehouse_id=? GROUP BY product_id", (wid,))}
+        for r in out:
+            r["total_stock"], r["stock"] = r["stock"], ws.get(r["id"], 0)
+    return jsonify(out)
 
 
 @app.post("/api/products")
@@ -545,7 +683,7 @@ def products_create():
     if stock < 0:
         raise ApiError("Opening stock cannot be negative")
     with Tx():
-        pid = _product_insert(p, stock)
+        pid = _product_insert(p, stock, get_wid(d.get("warehouse_id")) if stock else None, str(d.get("batch_no") or "").strip() or "OPENING")
         audit("Product created", p["name"])
     return jsonify(one("SELECT * FROM products WHERE id=?", (pid,))), 201
 
@@ -558,7 +696,7 @@ def products_update(pid):
     p = product_payload(body())
     if not p["sku"]:
         p["sku"] = "P%05d" % pid
-    db().execute("UPDATE products SET %s WHERE id=?" % ",".join(c + "=?" for c in PCOLS), [p[c] for c in PCOLS] + [pid])
+    db().execute("UPDATE products SET %s WHERE id=?" % ",".join(c + "=?" for c in PCOLS_EDIT), [p[c] for c in PCOLS_EDIT] + [pid])
     changes = ["%s %s→%s" % (k, old[k], p[k]) for k in ("price", "cost", "mrp", "gst") if abs(num(old[k]) - p[k]) > 1e-9]
     audit("Product updated", p["name"] + (": " + ", ".join(changes) if changes else ""))
     return jsonify(one("SELECT * FROM products WHERE id=?", (pid,)))
@@ -588,13 +726,13 @@ def products_import():
                 p = product_payload(r)
                 ex = one("SELECT id FROM products WHERE sku=? AND active=1", (p["sku"],)) if p["sku"] else None
                 if ex:
-                    db().execute("UPDATE products SET %s WHERE id=?" % ",".join(c + "=?" for c in PCOLS), [p[c] for c in PCOLS] + [ex["id"]])
+                    db().execute("UPDATE products SET %s WHERE id=?" % ",".join(c + "=?" for c in PCOLS_EDIT), [p[c] for c in PCOLS_EDIT] + [ex["id"]])
                     updated += 1
                 else:
                     stock = num(r.get("stock"))
                     if stock < 0:
                         raise ApiError("negative stock")
-                    _product_insert(p, stock)
+                    _product_insert(p, stock, None, r.get("batch_no") or "OPENING")
                     created += 1
             except (ApiError, sqlite3.IntegrityError) as e:
                 errors.append("Row %d: %s" % (n, getattr(e, "msg", "duplicate SKU")))
@@ -608,24 +746,29 @@ def stock_adjust():
     change = num(d.get("change"))
     if change == 0:
         raise ApiError("Change cannot be zero")
+    reason = str(d.get("reason") or "Adjustment")
     with Tx():
         p = one("SELECT * FROM products WHERE id=? AND active=1", (d.get("product_id"),))
         if not p:
             raise ApiError("Product not found", 404)
-        if p["stock"] + change < 0:
-            raise ApiError("Stock cannot go below zero (have %g)" % p["stock"])
-        db().execute("UPDATE products SET stock=stock+? WHERE id=?", (change, p["id"]))
-        log_stock(p["id"], change, str(d.get("reason") or "Adjustment"))
-        audit("Stock adjusted", "%s %+g (%s)" % (p["name"], change, d.get("reason") or "Adjustment"))
+        wid = get_wid(d.get("warehouse_id"))
+        bid = int(num(d.get("batch_id"))) or None
+        if change > 0:
+            add_stock(p["id"], wid, change, reason, "", d.get("batch_no") or "", d.get("expiry") or "", None, bid)
+        else:
+            take_stock(p["id"], wid, -change, reason, "", bid)
+        audit("Stock adjusted", "%s %+g in %s (%s)" % (p["name"], change, wh_name(wid), reason))
     return jsonify(one("SELECT * FROM products WHERE id=?", (p["id"],)))
 
 
 @app.post("/api/stock/take")
 def stock_take():
     """Physical stock count: set stock to the counted quantity and log the difference."""
-    counts = body().get("counts") or []
+    d = body()
+    counts = d.get("counts") or []
     changed = 0
     with Tx():
+        wid = get_wid(d.get("warehouse_id"))
         for c in counts:
             if c.get("counted") in (None, ""):
                 continue
@@ -635,23 +778,137 @@ def stock_take():
             p = one("SELECT * FROM products WHERE id=? AND active=1", (c.get("product_id"),))
             if not p:
                 continue
-            diff = round(counted - p["stock"], 3)
+            diff = round(counted - wstock(p["id"], wid), 3)
+            if diff > 1e-9:
+                add_stock(p["id"], wid, diff, "Stock take", "Count %s" % today(), "STOCK-TAKE")
+            elif diff < -1e-9:
+                take_stock(p["id"], wid, -diff, "Stock take", "Count %s" % today())
             if abs(diff) > 1e-9:
-                db().execute("UPDATE products SET stock=? WHERE id=?", (counted, p["id"]))
-                log_stock(p["id"], diff, "Stock take", "Count %s" % today())
                 changed += 1
-        audit("Stock take", "%d products corrected" % changed)
+        audit("Stock take", "%d products corrected in %s" % (changed, wh_name(wid)))
     return jsonify(changed=changed)
 
 
 @app.get("/api/stock/log")
 def stock_log():
-    sql = "SELECT l.*, p.name FROM stock_log l LEFT JOIN products p ON p.id=l.product_id WHERE 1=1"
+    sql = """SELECT l.*, p.name, w.name warehouse, b.batch_no FROM stock_log l LEFT JOIN products p ON p.id=l.product_id
+             LEFT JOIN warehouses w ON w.id=l.warehouse_id LEFT JOIN batches b ON b.id=l.batch_id WHERE 1=1"""
     args = []
-    if request.args.get("product_id"):
-        sql += " AND l.product_id=?"
-        args.append(request.args["product_id"])
+    for k in ("product_id", "warehouse_id"):
+        if request.args.get(k):
+            sql += " AND l.%s=?" % k
+            args.append(request.args[k])
     return jsonify(rows(sql + " ORDER BY l.id DESC LIMIT 500", args))
+
+
+# ---------------------------------------------------------------- godowns, batches, transfers
+@app.get("/api/warehouses")
+def wh_list():
+    return jsonify(rows("""SELECT w.*, (SELECT COUNT(DISTINCT product_id) FROM batches WHERE warehouse_id=w.id AND qty>0.0000001) items,
+                           (SELECT ROUND(COALESCE(SUM(qty*cost),0),2) FROM batches WHERE warehouse_id=w.id AND qty>0) value
+                           FROM warehouses w WHERE active=1 ORDER BY is_default DESC, name"""))
+
+
+def _wh_payload():
+    d = body()
+    name = str(d.get("name", "")).strip()
+    if not name:
+        raise ApiError("Godown name is required")
+    return d, name, str(d.get("code") or "").strip().upper(), str(d.get("address") or "").strip()
+
+
+@app.post("/api/warehouses")
+def wh_create():
+    d, name, code, addr = _wh_payload()
+    with Tx():
+        wid = db().execute("INSERT INTO warehouses(name,code,address) VALUES(?,?,?)", (name, code, addr)).lastrowid
+        if str(d.get("is_default")) in ("1", "true", "True"):
+            db().execute("UPDATE warehouses SET is_default=CASE WHEN id=? THEN 1 ELSE 0 END", (wid,))
+        audit("Godown created", name)
+    return jsonify(one("SELECT * FROM warehouses WHERE id=?", (wid,))), 201
+
+
+@app.put("/api/warehouses/<int:i>")
+def wh_update(i):
+    d, name, code, addr = _wh_payload()
+    with Tx():
+        if not one("SELECT 1 FROM warehouses WHERE id=? AND active=1", (i,)):
+            raise ApiError("Godown not found", 404)
+        db().execute("UPDATE warehouses SET name=?, code=?, address=? WHERE id=?", (name, code, addr, i))
+        if str(d.get("is_default")) in ("1", "true", "True"):
+            db().execute("UPDATE warehouses SET is_default=CASE WHEN id=? THEN 1 ELSE 0 END", (i,))
+        audit("Godown updated", name)
+    return jsonify(one("SELECT * FROM warehouses WHERE id=?", (i,)))
+
+
+@app.delete("/api/warehouses/<int:i>")
+def wh_delete(i):
+    w = one("SELECT * FROM warehouses WHERE id=? AND active=1", (i,))
+    if not w:
+        raise ApiError("Godown not found", 404)
+    if w["is_default"]:
+        raise ApiError("Make another godown the default first")
+    if val("SELECT SUM(qty) FROM batches WHERE warehouse_id=?", (i,)) > 1e-9:
+        raise ApiError("Godown still has stock - transfer it out first")
+    db().execute("UPDATE warehouses SET active=0 WHERE id=?", (i,))
+    audit("Godown removed", w["name"])
+    return jsonify(ok=True)
+
+
+@app.get("/api/batches")
+def batches_list():
+    sql = """SELECT b.*, p.name, p.unit, p.sku, w.name warehouse,
+             CASE WHEN b.expiry<>'' THEN CAST(julianday(b.expiry)-julianday('now','localtime') AS INTEGER) END days_left
+             FROM batches b JOIN products p ON p.id=b.product_id AND p.active=1 JOIN warehouses w ON w.id=b.warehouse_id WHERE 1=1"""
+    args = []
+    if not request.args.get("all"):
+        sql += " AND b.qty>0.0000001"
+    for k in ("product_id", "warehouse_id"):
+        if request.args.get(k):
+            sql += " AND b.%s=?" % k
+            args.append(request.args[k])
+    if request.args.get("expiring"):
+        sql += " AND b.expiry<>'' AND b.expiry<=?"
+        args.append((datetime.now() + timedelta(days=int(num(request.args["expiring"])))).strftime("%Y-%m-%d"))
+    return jsonify(rows(sql + " ORDER BY CASE WHEN b.expiry='' THEN 1 ELSE 0 END, b.expiry, p.name LIMIT 2000", args))
+
+
+@app.post("/api/stock/transfer")
+def transfer_create():
+    d = body()
+    with Tx():
+        fw, tw = get_wid(d.get("from_warehouse_id")), get_wid(d.get("to_warehouse_id"))
+        if fw == tw:
+            raise ApiError("Choose two different godowns")
+        tid = db().execute("INSERT INTO transfers(from_wid,to_wid,date,note,user_id) VALUES(?,?,?,?,?)",
+                           (fw, tw, now(), str(d.get("note") or ""), uid())).lastrowid
+        ref, n = "TRF-%d" % tid, 0
+        for it in d.get("items") or []:
+            qty = num(it.get("qty"))
+            if qty <= 0:
+                continue
+            p = one("SELECT id FROM products WHERE id=? AND active=1", (it.get("product_id"),))
+            if not p:
+                raise ApiError("Product not found")
+            for bid, q, cost in take_stock(p["id"], fw, qty, "Transfer out", ref, find_batch(p["id"], fw, it.get("batch_no"))):
+                b = one("SELECT batch_no, expiry FROM batches WHERE id=?", (bid,))
+                add_stock(p["id"], tw, q, "Transfer in", ref, b["batch_no"], b["expiry"], cost)
+                db().execute("INSERT INTO transfer_items(transfer_id,product_id,batch_no,expiry,qty,cost) VALUES(?,?,?,?,?,?)",
+                             (tid, p["id"], b["batch_no"], b["expiry"], q, cost))
+            n += 1
+        if not n:
+            raise ApiError("Add at least one item")
+        audit("Stock transfer", "%s %s → %s, %d items" % (ref, wh_name(fw), wh_name(tw), n))
+    return jsonify(id=tid, ref=ref), 201
+
+
+@app.get("/api/stock/transfers")
+def transfer_list():
+    return jsonify(rows("""SELECT t.*, f.name from_name, w.name to_name, u.username,
+                           (SELECT COUNT(DISTINCT product_id) FROM transfer_items WHERE transfer_id=t.id) items,
+                           (SELECT ROUND(SUM(qty*cost),2) FROM transfer_items WHERE transfer_id=t.id) value
+                           FROM transfers t LEFT JOIN warehouses f ON f.id=t.from_wid LEFT JOIN warehouses w ON w.id=t.to_wid
+                           LEFT JOIN users u ON u.id=t.user_id ORDER BY t.id DESC LIMIT 300"""))
 
 
 # ---------------------------------------------------------------- suppliers & customers
@@ -770,6 +1027,7 @@ def purchase_create():
         sup = one("SELECT * FROM suppliers WHERE id=? AND active=1", (d.get("supplier_id"),))
         if not sup:
             raise ApiError("Select a supplier")
+        wid = get_wid(d.get("warehouse_id"))
         po = None
         if d.get("po_id"):
             po = one("SELECT * FROM purchase_orders WHERE id=?", (d["po_id"],))
@@ -789,21 +1047,20 @@ def purchase_create():
             mrp = num(it.get("mrp"), None)
             if (price is not None and price < 0) or (mrp is not None and mrp < 0):
                 raise ApiError("Invalid price for %s" % p["name"])
-            lines.append((p, qty, cost, str(it.get("expiry") or ""), price, mrp))
+            lines.append((p, qty, cost, str(it.get("expiry") or "").strip(), price, mrp, str(it.get("batch_no") or "").strip()))
             total += qty * cost
         total = r2(total)
         if paid < 0 or paid > total + 0.005:
             raise ApiError("Paid amount must be between 0 and the bill total (%.2f)" % total)
-        cur = db().execute("INSERT INTO purchases(bill_no,supplier_id,date,total,paid,note,paid_mode,po_id,user_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        cur = db().execute("INSERT INTO purchases(bill_no,supplier_id,date,total,paid,note,paid_mode,po_id,user_id,created_at,warehouse_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                            (str(d.get("bill_no") or ""), sup["id"], str(d.get("date") or today()), total, paid,
-                            str(d.get("note") or ""), paid_mode, po["id"] if po else None, uid(), now()))
+                            str(d.get("note") or ""), paid_mode, po["id"] if po else None, uid(), now(), wid))
         pid = cur.lastrowid
-        for p, qty, cost, exp, price, mrp in lines:
-            db().execute("INSERT INTO purchase_items(purchase_id,product_id,qty,cost,expiry) VALUES(?,?,?,?,?)", (pid, p["id"], qty, cost, exp))
-            db().execute("""UPDATE products SET stock=stock+?, cost=?, expiry=CASE WHEN ?<>'' THEN ? ELSE expiry END,
-                            price=COALESCE(?,price), mrp=COALESCE(?,mrp) WHERE id=?""",
-                         (qty, cost, exp, exp, price, mrp, p["id"]))
-            log_stock(p["id"], qty, "Purchase", "PUR-%d" % pid)
+        for p, qty, cost, exp, price, mrp, bno in lines:
+            db().execute("INSERT INTO purchase_items(purchase_id,product_id,qty,cost,expiry,batch_no) VALUES(?,?,?,?,?,?)",
+                         (pid, p["id"], qty, cost, exp, bno))
+            db().execute("UPDATE products SET cost=?, price=COALESCE(?,price), mrp=COALESCE(?,mrp) WHERE id=?", (cost, price, mrp, p["id"]))
+            add_stock(p["id"], wid, qty, "Purchase", "PUR-%d" % pid, bno, exp, cost)
         party_post("suppliers", sup["id"], total - paid, "Purchase", "PUR-%d" % pid, str(d.get("bill_no") or ""))
         if po:
             db().execute("UPDATE purchase_orders SET status='received', purchase_id=? WHERE id=?", (pid, po["id"]))
@@ -813,13 +1070,14 @@ def purchase_create():
 
 @app.get("/api/purchases")
 def purchase_list():
-    return jsonify(rows("""SELECT pu.*, s.name AS supplier FROM purchases pu LEFT JOIN suppliers s ON s.id=pu.supplier_id
-                           ORDER BY pu.id DESC LIMIT 500"""))
+    return jsonify(rows("""SELECT pu.*, s.name AS supplier, w.name AS warehouse FROM purchases pu LEFT JOIN suppliers s ON s.id=pu.supplier_id
+                           LEFT JOIN warehouses w ON w.id=pu.warehouse_id ORDER BY pu.id DESC LIMIT 500"""))
 
 
 @app.get("/api/purchases/<int:i>")
 def purchase_get(i):
-    p = one("SELECT pu.*, s.name AS supplier FROM purchases pu LEFT JOIN suppliers s ON s.id=pu.supplier_id WHERE pu.id=?", (i,))
+    p = one("""SELECT pu.*, s.name AS supplier, w.name AS warehouse FROM purchases pu LEFT JOIN suppliers s ON s.id=pu.supplier_id
+               LEFT JOIN warehouses w ON w.id=pu.warehouse_id WHERE pu.id=?""", (i,))
     if not p:
         raise ApiError("Not found", 404)
     p["items"] = rows("SELECT i.*, pr.name, pr.unit FROM purchase_items i LEFT JOIN products pr ON pr.id=i.product_id WHERE purchase_id=?", (i,))
@@ -849,22 +1107,21 @@ def preturn_create():
             cost = num(it.get("cost"), p["cost"])
             if cost < 0:
                 raise ApiError("Invalid cost")
-            if qty > p["stock"] + 1e-9:
-                raise ApiError("Only %g %s of %s in stock" % (p["stock"], p["unit"], p["name"]))
-            lines.append((p, qty, cost))
+            lines.append((p, qty, cost, str(it.get("batch_no") or "").strip()))
             total += qty * cost
         if not lines:
             raise ApiError("Add at least one item")
         total = r2(total)
+        wid = get_wid(d.get("warehouse_id"))
         cur = db().execute("INSERT INTO purchase_returns(dn_no,supplier_id,purchase_id,date,amount,refund_mode,note,user_id) VALUES('',?,?,?,?,?,?,?)",
                            (sup["id"], d.get("purchase_id") or None, now(), total, mode, str(d.get("note") or ""), uid()))
         rid = cur.lastrowid
         dn = "DN-%05d" % rid
         db().execute("UPDATE purchase_returns SET dn_no=? WHERE id=?", (dn, rid))
-        for p, qty, cost in lines:
+        db().execute("UPDATE purchase_returns SET warehouse_id=? WHERE id=?", (wid, rid))
+        for p, qty, cost, bno in lines:
             db().execute("INSERT INTO purchase_return_items(return_id,product_id,qty,cost) VALUES(?,?,?,?)", (rid, p["id"], qty, cost))
-            db().execute("UPDATE products SET stock=stock-? WHERE id=?", (qty, p["id"]))
-            log_stock(p["id"], -qty, "Returned to supplier", dn)
+            take_stock(p["id"], wid, qty, "Returned to supplier", dn, find_batch(p["id"], wid, bno))
         if mode == "adjust":
             party_post("suppliers", sup["id"], -total, "Purchase return", dn, str(d.get("note") or ""))
         audit("Purchase return", "%s %s %.2f (%s)" % (dn, sup["name"], total, mode))
@@ -966,6 +1223,7 @@ def sale_create():
     loyalty = s["loyalty_enabled"] == "1"
     earn_per, point_value = num(s["loyalty_earn_per"]), num(s["loyalty_point_value"])
     with Tx():
+        wid = get_wid(d.get("warehouse_id"))
         cust = None
         if cust_id:
             cust = one("SELECT * FROM customers WHERE id=? AND active=1", (cust_id,))
@@ -985,8 +1243,9 @@ def sale_create():
                 raise ApiError("A product in the cart no longer exists")
             if qty <= 0:
                 raise ApiError("Quantity must be positive for %s" % p["name"])
-            if qty > p["stock"] + 1e-9:
-                raise ApiError("Not enough stock for %s (available %g %s)" % (p["name"], p["stock"], p["unit"]))
+            have = wstock(pid, wid)
+            if qty > have + 1e-9:
+                raise ApiError("Not enough stock for %s in %s (available %g %s)" % (p["name"], wh_name(wid), round(have, 3), p["unit"]))
             lt = r2(qty * p["price"])
             subtotal += lt
             lines.append((p, qty, lt))
@@ -1054,16 +1313,19 @@ def sale_create():
                            (now(), cust["id"] if cust else None, subtotal, discount, r2(t_taxable), r2(t_gst), total, paid,
                             mode, uid(), round_off, earned, redeem, points_value))
         sid = cur.lastrowid
+        db().execute("UPDATE sales SET warehouse_id=? WHERE id=?", (wid, sid))
         inv = "INV-%06d" % sid
         db().execute("UPDATE sales SET invoice_no=? WHERE id=?", (inv, sid))
         for m, a in pays:
             db().execute("INSERT INTO sale_payments(sale_id,mode,amount) VALUES(?,?,?)", (sid, m, a))
         for p, qty, lt, taxable, gst_amt in prepared:
-            db().execute("""INSERT INTO sale_items(sale_id,product_id,name,qty,price,gst,line_total,taxable,gst_amt,cost,mrp,hsn)
-                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-                         (sid, p["id"], p["name"], qty, p["price"], p["gst"], lt, taxable, gst_amt, p["cost"], p["mrp"], p["hsn"]))
-            db().execute("UPDATE products SET stock=stock-? WHERE id=?", (qty, p["id"]))
-            log_stock(p["id"], -qty, "Sale", inv)
+            alloc = take_stock(p["id"], wid, qty, "Sale", inv)  # first-expiry-first-out
+            unit_cost = sum(q * c for _, q, c in alloc) / qty if qty else p["cost"]
+            si = db().execute("""INSERT INTO sale_items(sale_id,product_id,name,qty,price,gst,line_total,taxable,gst_amt,cost,mrp,hsn)
+                                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                              (sid, p["id"], p["name"], qty, p["price"], p["gst"], lt, taxable, gst_amt, round(unit_cost, 4), p["mrp"], p["hsn"])).lastrowid
+            for bid, q, _ in alloc:
+                db().execute("INSERT INTO sale_item_batches(sale_item_id,batch_id,qty) VALUES(?,?,?)", (si, bid, q))
         if cust and due > 0.005:
             party_post("customers", cust["id"], due, "Sale on credit", inv)
         if cust and (earned or redeem):
@@ -1113,6 +1375,22 @@ def sale_get(i):
     return jsonify(load_sale(i))
 
 
+def restock_item(si, qty, reason, ref, wid=None):
+    """Put sold quantity back into the batches it was taken from (older sales without batch records go to the default godown)."""
+    left = qty
+    for a in rows("SELECT * FROM sale_item_batches WHERE sale_item_id=? ORDER BY id", (si["id"],)):
+        t = min(a["qty"] - a["returned"], left)
+        if t <= 1e-9:
+            continue
+        add_stock(si["product_id"], None, t, reason, ref, batch_id=a["batch_id"])
+        db().execute("UPDATE sale_item_batches SET returned=returned+? WHERE id=?", (t, a["id"]))
+        left -= t
+        if left <= 1e-9:
+            return
+    if left > 1e-9:
+        add_stock(si["product_id"], wid or default_wid(), left, reason, ref, "RETURN", "", si["cost"])
+
+
 @app.post("/api/sales/<int:i>/cancel")
 def sale_cancel(i):
     with Tx():
@@ -1124,8 +1402,7 @@ def sale_cancel(i):
         if one("SELECT 1 FROM sale_returns WHERE sale_id=?", (i,)):
             raise ApiError("This invoice has returns - return the remaining items instead of cancelling")
         for it in rows("SELECT * FROM sale_items WHERE sale_id=?", (i,)):
-            db().execute("UPDATE products SET stock=stock+? WHERE id=?", (it["qty"], it["product_id"]))
-            log_stock(it["product_id"], it["qty"], "Sale cancelled", s["invoice_no"])
+            restock_item(it, it["qty"], "Sale cancelled", s["invoice_no"], s.get("warehouse_id"))
         due = r2(s["total"] - s["paid"])
         if s["customer_id"] and due > 0:
             party_post("customers", s["customer_id"], -due, "Sale cancelled", s["invoice_no"])
@@ -1182,8 +1459,7 @@ def sale_return(i):
                             VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                          (rid, si["id"], si["product_id"], si["name"], qty, amt, taxable, gst_amt, si["gst"], si["cost"], si["hsn"]))
             if restock:
-                db().execute("UPDATE products SET stock=stock+? WHERE id=?", (qty, si["product_id"]))
-                log_stock(si["product_id"], qty, "Sale return", cn)
+                restock_item(si, qty, "Sale return", cn, s.get("warehouse_id"))
         if mode == "adjust":
             party_post("customers", s["customer_id"], -amount, "Sale return", cn, s["invoice_no"])
         earn_per = num(s_cfg["loyalty_earn_per"])
@@ -1510,6 +1786,21 @@ def po_print(i):
                                   note=o["note"], words="", cfg=cfg(), css=PRINT_CSS, wide=True)
 
 
+@app.get("/print/transfer/<int:i>")
+def transfer_print(i):
+    t = one("""SELECT t.*, f.name fn, f.address fa, w.name tn, w.address ta FROM transfers t LEFT JOIN warehouses f ON f.id=t.from_wid
+               LEFT JOIN warehouses w ON w.id=t.to_wid WHERE t.id=?""", (i,))
+    if not t:
+        abort(404)
+    items = rows("SELECT i.*, p.name, p.unit FROM transfer_items i LEFT JOIN products p ON p.id=i.product_id WHERE transfer_id=? ORDER BY p.name", (i,))
+    lines = [[it["name"], it["batch_no"] or "-", it["expiry"] or "-", "%g %s" % (it["qty"], it["unit"]), "%.2f" % (it["qty"] * it["cost"])] for it in items]
+    info = ["From: %s %s" % (t["fn"], t["fa"] or ""), "To: %s %s" % (t["tn"], t["ta"] or "")]
+    return render_template_string(DOC_HTML, title="STOCK TRANSFER CHALLAN", no="TRF-%d" % i, date=t["date"], info=info,
+                                  cols=["Item", "Batch", "Expiry", "Qty", "Value"], lines=lines,
+                                  totals=[("Total value (at cost)", "%.2f" % sum(x["qty"] * x["cost"] for x in items))],
+                                  note=t["note"], words="", cfg=cfg(), css=PRINT_CSS, wide=True)
+
+
 @app.get("/print/labels")
 def labels():
     ids = [int(x) for x in re.findall(r"\d+", request.args.get("ids", ""))][:500]
@@ -1543,10 +1834,12 @@ def dashboard():
         "today_modes": rows("""SELECT sp.mode, ROUND(SUM(sp.amount),2) v FROM sale_payments sp JOIN sales s ON s.id=sp.sale_id
                                WHERE s.status='completed' AND date(s.date)=? GROUP BY sp.mode""", (t,)),
         "today_credit": val("SELECT ROUND(SUM(total-paid),2) FROM sales WHERE status='completed' AND date(date)=?", (t,)),
-        "stock_value": val("SELECT SUM(stock*cost) FROM products WHERE active=1"),
+        "stock_value": val("SELECT SUM(b.qty*b.cost) FROM batches b JOIN products p ON p.id=b.product_id AND p.active=1 WHERE b.qty>0"),
         "low_stock": rows("SELECT id,name,stock,reorder,unit FROM products WHERE active=1 AND stock<=reorder ORDER BY stock-reorder LIMIT 10"),
         "low_stock_count": val("SELECT COUNT(*) FROM products WHERE active=1 AND stock<=reorder"),
-        "expiring": rows("SELECT id,name,expiry,stock FROM products WHERE active=1 AND expiry<>'' AND stock>0 AND expiry<=? ORDER BY expiry LIMIT 10",
+        "expiring": rows("""SELECT p.id, p.name, b.expiry, ROUND(b.qty,3) stock, p.unit, b.batch_no, w.name warehouse FROM batches b
+                            JOIN products p ON p.id=b.product_id AND p.active=1 JOIN warehouses w ON w.id=b.warehouse_id
+                            WHERE b.expiry<>'' AND b.qty>0.0000001 AND b.expiry<=? ORDER BY b.expiry LIMIT 10""",
                          ((datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d"),)),
         "customer_dues": val("SELECT SUM(balance) FROM customers WHERE active=1 AND balance>0"),
         "supplier_dues": val("SELECT SUM(balance) FROM suppliers WHERE active=1 AND balance>0"),
@@ -1681,7 +1974,9 @@ def report(kind):
         out.append(["", "TOTAL", "", "", "", r2(tin), r2(tout)])
     elif kind == "stock_valuation":
         cols = ["Product", "Category", "Stock", "Unit", "Cost", "Value (cost)", "Value (MRP)"]
-        data = rows("SELECT name,category,stock,unit,cost,ROUND(stock*cost,2) v, ROUND(stock*mrp,2) vm FROM products WHERE active=1 ORDER BY v DESC")
+        data = rows("""SELECT name,category,stock,unit,cost,
+                       ROUND((SELECT COALESCE(SUM(qty*cost),0) FROM batches WHERE product_id=p.id AND qty>0),2) v, ROUND(stock*mrp,2) vm
+                       FROM products p WHERE active=1 ORDER BY v DESC""")
         out = [[r["name"], r["category"], r["stock"], r["unit"], r["cost"], r["v"], r["vm"]] for r in data]
         out.append(["TOTAL", "", "", "", "", r2(sum(r["v"] for r in data)), r2(sum(r["vm"] for r in data))])
     elif kind == "dead_stock":
@@ -1695,10 +1990,27 @@ def report(kind):
         cols = ["Product", "Stock", "Reorder level", "Unit"]
         data = rows("SELECT name,stock,reorder,unit FROM products WHERE active=1 AND stock<=reorder ORDER BY stock")
         out = [[r["name"], r["stock"], r["reorder"], r["unit"]] for r in data]
-    elif kind == "expiry":
-        cols = ["Product", "Expiry", "Stock", "Days left"]
-        data = rows("SELECT name,expiry,stock, CAST(julianday(expiry)-julianday('now','localtime') AS INTEGER) dl FROM products WHERE active=1 AND expiry<>'' ORDER BY expiry")
-        out = [[r["name"], r["expiry"], r["stock"], r["dl"]] for r in data]
+    elif kind in ("expiry", "batches"):
+        cols = ["Product", "Godown", "Batch", "Expiry", "Days left", "Qty", "Value (cost)"]
+        data = rows("""SELECT p.name, w.name wn, b.batch_no, b.expiry, ROUND(b.qty,3) q, ROUND(b.qty*b.cost,2) v,
+                       CASE WHEN b.expiry<>'' THEN CAST(julianday(b.expiry)-julianday('now','localtime') AS INTEGER) END dl
+                       FROM batches b JOIN products p ON p.id=b.product_id AND p.active=1 JOIN warehouses w ON w.id=b.warehouse_id
+                       WHERE b.qty>0.0000001 %s ORDER BY CASE WHEN b.expiry='' THEN 1 ELSE 0 END, b.expiry, p.name"""
+                    % ("AND b.expiry<>''" if kind == "expiry" else ""))
+        out = [[r["name"], r["wn"], r["batch_no"] or "-", r["expiry"] or "-", "" if r["dl"] is None else r["dl"], r["q"], r["v"]] for r in data]
+    elif kind == "stock_godown":
+        whs = rows("SELECT id, name FROM warehouses WHERE active=1 ORDER BY is_default DESC, name")
+        cols = ["Product", "Unit"] + [w["name"] for w in whs] + ["Total"]
+        qty = {(r["product_id"], r["warehouse_id"]): r["q"] for r in rows(
+            "SELECT product_id, warehouse_id, ROUND(SUM(qty),3) q FROM batches GROUP BY product_id, warehouse_id")}
+        out = [[p["name"], p["unit"]] + [qty.get((p["id"], w["id"]), 0) for w in whs] + [p["stock"]]
+               for p in rows("SELECT id, name, unit, stock FROM products WHERE active=1 ORDER BY name")]
+    elif kind == "transfers":
+        cols = ["Date", "Transfer", "From", "To", "Product", "Batch", "Qty", "Value"]
+        data = rows("""SELECT t.date, t.id, f.name fn, w.name tn, p.name, i.batch_no, i.qty, ROUND(i.qty*i.cost,2) v FROM transfer_items i
+                       JOIN transfers t ON t.id=i.transfer_id LEFT JOIN warehouses f ON f.id=t.from_wid LEFT JOIN warehouses w ON w.id=t.to_wid
+                       LEFT JOIN products p ON p.id=i.product_id WHERE date(t.date)>=? AND date(t.date)<=? ORDER BY t.id DESC""", (fr, to))
+        out = [[r["date"], "TRF-%d" % r["id"], r["fn"], r["tn"], r["name"], r["batch_no"] or "-", r["qty"], r["v"]] for r in data]
     elif kind == "customer_dues":
         cols = ["Customer", "Phone", "Outstanding", "Credit limit", "Points"]
         data = rows("SELECT name,phone,balance,credit_limit,points FROM customers WHERE active=1 AND balance>0.005 ORDER BY balance DESC")

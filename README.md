@@ -2,6 +2,10 @@
 
 Multi-shop (multi-tenant) grocery ERP. Flask + SQLite, no build step.
 
+**Live app:** https://grocery-erp.amanupadhyay2030.workers.dev
+· **Android APK:** https://github.com/abhishekcodee/Grocery-ERP/releases/download/android-latest/GroceryERP.apk
+· Platform admin: *Platform admin sign in* on the login page
+
     pip install -r requirements.txt
     python app.py          # http://localhost:5000   (PORT=8080 python app.py to change)
 
@@ -78,4 +82,4 @@ If the login page says the backend is unreachable, the Render service is still w
 
 Local test: run `python app.py`, then `npx wrangler dev --var BACKEND_URL:http://127.0.0.1:5000`.
 
-**Vercel (alternative):** `vercel.json` does the same proxying; replace `YOUR-RENDER-SERVICE` with your Render hostname.
+**Vercel (alternative, not used for the live app):** `vercel.json` does the same proxying; replace `YOUR-RENDER-SERVICE` with your Render hostname.

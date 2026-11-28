@@ -56,7 +56,7 @@ Set `BACKEND_URL` in `wrangler.toml` (or in the dashboard: Worker → Settings �
 * **Dashboard:** Workers & Pages → Create → Import a repository → this repo, branch `main`. Leave the build command empty;
   deploy command `npx wrangler deploy`. Every push to `main` redeploys.
 * **CLI:** `npx wrangler deploy`
-* **GitHub Actions:** add repo secrets `CLOUDFLARE_API_TOKEN` (template *Edit Cloudflare Workers*) and `CLOUDFLARE_ACCOUNT_ID`;
+* **GitHub Actions (optional):** add repo secrets `CLOUDFLARE_API_TOKEN` (template *Edit Cloudflare Workers*) and `CLOUDFLARE_ACCOUNT_ID`;
   `.github/workflows/deploy-cloudflare.yml` deploys on every push to `main`.
 
 Open `https://grocery-erp.<your-subdomain>.workers.dev` and sign in. Change the admin password right away.

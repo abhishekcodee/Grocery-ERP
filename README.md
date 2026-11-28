@@ -25,8 +25,8 @@ Existing databases are upgraded automatically on start-up (new columns/tables ar
 
 ## Deploy
 
-Architecture: **Cloudflare Pages** serves the frontend (`static/`) and a Pages Function (`functions/`) proxies `/api`, `/invoice`
-and `/print` to the **Flask backend**. The browser only ever talks to the Pages domain, so login cookies are first-party and no CORS is needed.
+Architecture: a **Cloudflare Worker** (`src/worker.js`) serves the frontend (`static/`) and proxies `/api`, `/invoice`
+and `/print` to the **Flask backend**. The browser only ever talks to the Worker domain, so login cookies are first-party and no CORS is needed.
 
 ### 1. Backend → Render
 New → **Blueprint** → pick this repo. `render.yaml` creates `grocery-erp-api` (gunicorn, `SECRET_KEY` generated,
@@ -36,15 +36,18 @@ Note the service URL, e.g. `https://grocery-erp-api.onrender.com`.
 
 Other hosts: the `Dockerfile` runs anywhere (Railway, Fly.io, a VPS). Mount a volume at `/data` and set `COOKIE_SECURE=1` behind HTTPS.
 
-### 2. Frontend → Cloudflare Pages
-Set `BACKEND_URL` in `wrangler.toml` to the backend URL, then either
+### 2. Frontend → Cloudflare Workers
+Set `BACKEND_URL` in `wrangler.toml` (or in the dashboard: Worker → Settings → Variables) to the backend URL, then either
 
-* **CLI:** `npx wrangler pages project create grocery-erp --production-branch=main` once, then `npx wrangler pages deploy`
-* **GitHub Actions:** add repo secrets `CLOUDFLARE_API_TOKEN` (permission *Cloudflare Pages: Edit*) and `CLOUDFLARE_ACCOUNT_ID`;
+* **Dashboard:** Workers & Pages → Create → Import a repository → this repo, branch `main`. Leave the build command empty;
+  deploy command `npx wrangler deploy`. Every push to `main` redeploys.
+* **CLI:** `npx wrangler deploy`
+* **GitHub Actions:** add repo secrets `CLOUDFLARE_API_TOKEN` (template *Edit Cloudflare Workers*) and `CLOUDFLARE_ACCOUNT_ID`;
   `.github/workflows/deploy-cloudflare.yml` deploys on every push to `main`.
 
-Open `https://grocery-erp.pages.dev` (or your custom domain) and sign in. Change the admin password right away.
+Open `https://grocery-erp.<your-subdomain>.workers.dev` and sign in. Change the admin password right away.
+If the login page says the backend is unreachable, the Render service is still waking up (free plan) or `BACKEND_URL` is wrong.
 
-Local test of the Cloudflare setup: run `python app.py`, then `npx wrangler pages dev static --binding BACKEND_URL=http://127.0.0.1:5000`.
+Local test: run `python app.py`, then `npx wrangler dev --var BACKEND_URL:http://127.0.0.1:5000`.
 
 **Vercel (alternative):** `vercel.json` does the same proxying; replace `YOUR-RENDER-SERVICE` with your Render hostname.

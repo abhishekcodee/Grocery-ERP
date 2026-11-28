@@ -22,6 +22,19 @@ Multi-shop (multi-tenant) grocery ERP. Flask + SQLite, no build step.
 `DATA_DIR` defaults to `./data` (or the folder of `ERP_DB` if that is set). **It must be on persistent storage in production**
 (on Render: a disk, see below) - otherwise every restart deletes all shops.
 
+## Android app (APK)
+
+`android/` is a small native Android app (WebView) that opens the ERP server, so phone and website share the same data.
+It keeps users signed in, prints invoices/labels/reports through Android printing, saves CSV exports and backups to Downloads,
+opens WhatsApp/phone links in their apps and shows a retry screen when offline.
+
+* **Download:** GitHub → *Releases* → **android-latest** → `GroceryERP.apk`. On the phone allow *Install unknown apps*.
+* **Build:** `.github/workflows/android-apk.yml` builds it on every change under `android/` (and on demand via *Run workflow*,
+  where you can set a different server URL). Pushes to `main` update the `android-latest` release.
+* **Signing:** without secrets the APK is signed with a temporary debug key, so a new version may need the old one uninstalled first.
+  For in-place updates add repo secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
+* Local build: `cd android && gradle assembleRelease -PserverUrl=https://your-server/` (needs the Android SDK).
+
 ## Modules
 
 | Area | What you get |

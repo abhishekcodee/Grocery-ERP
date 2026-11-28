@@ -31,6 +31,10 @@ function toast(msg, err) {
   $('#toast').appendChild(d);
   setTimeout(() => d.remove(), err ? 5000 : 2800);
 }
+window.addEventListener('unhandledrejection', e => {  // dropped responses of an old page are expected; show anything else
+  const m = e.reason && e.reason.message;
+  if (m === 'stale') e.preventDefault(); else if (m && m !== 'Please sign in') toast(m, true);
+});
 const guard = fn => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message, true); } };
 const waLink = (phone, text) => { let p = String(phone || '').replace(/\D/g, ''); if (p.length === 10) p = '91' + p; return `https://wa.me/${p}?text=${encodeURIComponent(text)}`; };
 const openWin = u => window.open(u, '_blank');

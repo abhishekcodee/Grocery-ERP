@@ -23,6 +23,10 @@ Multi-shop (multi-tenant) grocery ERP. Flask + SQLite, no build step.
 * **Shop staff** sign in with *shop code + username + password*. A link like `https://your-site/?shop=CODE` pre-fills the code.
 * Upgrading from the single-shop version: an existing `grocery.db` (or `ERP_DB`) becomes the shop with code `main`.
 
+* **Backups across resets:** *Download all shops* (platform console) saves the master database and every shop in one zip;
+  *Restore all* puts everything back, e.g. after a free-plan server reset. Each shop can also be restored on its own.
+* Sign-in tips: usernames are not case-sensitive, and staff can type the shop code or the shop name.
+
 `DATA_DIR` defaults to `./data` (or the folder of `ERP_DB` if that is set). **It must be on persistent storage in production**
 (on Render: a disk, see below) - otherwise every restart deletes all shops.
 

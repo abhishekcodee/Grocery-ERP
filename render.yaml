@@ -7,6 +7,13 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn app:app --workers 1 --threads 4 --bind 0.0.0.0:$PORT
     healthCheckPath: /api/health
+    # Only redeploy when backend code changes (README / APK / frontend-only pushes don't restart the server).
+    # On the free plan every redeploy wipes the shop databases, so fewer redeploys = fewer resets.
+    buildFilter:
+      paths:
+        - app.py
+        - requirements.txt
+        - render.yaml
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.3

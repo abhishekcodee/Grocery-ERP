@@ -184,7 +184,18 @@ function setLoginMode(plat) {
   $('#lul').textContent = plat ? 'Email' : 'Username';
   $('#loginForm h2').textContent = plat ? 'Platform admin' : 'Welcome back';
   $('#loginForm .mute').textContent = plat ? 'Manage all shops on this platform' : 'Sign in to your store account';
-  $('#platLink').textContent = plat ? '← Shop staff sign in' : 'Platform admin sign in';
+  document.querySelectorAll('.ltabs button').forEach(b => b.classList.toggle('on', (b.dataset.mode === 'platform') === plat));
+  $('#lu').placeholder = plat ? 'you@example.com' : 'e.g. ravi';
+}
+document.querySelectorAll('.ltabs button').forEach(b => b.onclick = () => { const plat = b.dataset.mode === 'platform'; setLoginMode(plat); lsSet('login_mode', plat ? 'platform' : ''); $('#le').textContent = ''; (plat ? $('#lu') : ($('#ls').value ? $('#lu') : $('#ls'))).focus(); });
+$('#lpeye').onclick = () => { const i = $('#lp'); i.type = i.type === 'password' ? 'text' : 'password'; $('#lpeye').style.color = i.type === 'text' ? 'var(--brand)' : ''; i.focus(); };
+async function signOut() {
+  try { await api('POST', '/api/logout'); } catch (e) {}
+  document.querySelectorAll('.ov').forEach(o => o.remove());
+  document.body.classList.remove('nav-open');
+  history.replaceState(null, '', location.pathname + location.search);
+  $('#lp').value = '';
+  showLogin();
 }
 function showLogin() {
   $('#app').style.display = 'none'; $('#login').style.display = 'flex';
@@ -196,13 +207,13 @@ function showLogin() {
 $('#platLink').onclick = e => { e.preventDefault(); const plat = !$('#login').classList.contains('plat'); setLoginMode(plat); lsSet('login_mode', plat ? 'platform' : ''); (plat ? $('#lu') : $('#ls')).focus(); };
 $('#loginForm').onsubmit = async e => {
   e.preventDefault();
-  const btn = $('#loginForm button'), slow = setTimeout(() => { $('#le').textContent = 'Waking up the server, this can take up to a minute…'; }, 4000);
+  const btn = $('#lbtn'), slow = setTimeout(() => { $('#le').textContent = 'Waking up the server, this can take up to a minute…'; }, 4000);
   btn.disabled = true; btn.textContent = 'Signing in…'; $('#le').textContent = '';
   try {
     const plat = $('#login').classList.contains('plat'), shop = plat ? '' : $('#ls').value.trim().toLowerCase();
     if (!plat && !shop) throw new Error('Enter your shop code');
-    await api('POST', '/api/login', {shop, username: $('#lu').value.trim(), password: $('#lp').value});
-    if (shop) lsSet('shop_code', shop);
+    const res = await api('POST', '/api/login', {shop, username: $('#lu').value.trim(), password: $('#lp').value});
+    if (res.shop) { lsSet('shop_code', res.shop); $('#ls').value = res.shop; }
     $('#le').textContent = ''; $('#lp').value = '';
     start();
   } catch (er) { $('#le').textContent = er.message; }
@@ -219,7 +230,7 @@ async function start() {
   $('#nav').innerHTML = `<div class="brand"><div class="logo">${ic('basket', 20)}</div><div><b>${esc(CFG.shop_name || 'Grocery ERP')}</b><span>${ME.platform ? 'Grocery ERP · all shops' : 'Shop code: ' + esc((ME.shop || {}).code || '')}</span></div></div>
     <nav class="menu">${vp.map(p => p.length === 1 ? `<div class="sec">${p[0]}</div>` : `<a data-p="${p[0]}" href="#${p[0]}">${ic(p[0])}<span>${p[1]}</span></a>`).join('')}</nav>
     <div class="me"><div class="av">${esc(initials)}</div><div><b>${esc(who)}</b><span>${esc(ME.role)}</span></div><button id="logout" title="Sign out" aria-label="Sign out">${ic('logout')}</button></div>`;
-  $('#logout').onclick = async () => { await api('POST', '/api/logout'); showLogin(); };
+  $('#logout').onclick = signOut;
   $('#menuBtn').onclick = () => document.body.classList.toggle('nav-open');
   $('#scrim').onclick = () => document.body.classList.remove('nav-open');
   route();
@@ -234,9 +245,11 @@ async function route() {
   document.querySelectorAll('.ov').forEach(o => o.remove());
   topbar(page);
   main.innerHTML = '<div class="empty"><p>Loading…</p></div>';
+  bottomNav(page);
   try { await PAGE[page](); decorateHead(page); } catch (e) { if (e.message !== 'Please sign in' && e.message !== 'stale') main.innerHTML = `<p class="low">${esc(e.message)}</p>`; }
 }
 window.addEventListener('hashchange', route);
+document.addEventListener('click', e => { const m = $('#pmenu'); if (m && !e.target.closest('#pmenu')) m.classList.remove('open'); });
 const PAGE_INFO = {
   shops: 'Every shop has its own separate database. Create shops, control access and take backups.', paudit: 'Everything done on the platform console', paccount: 'Your platform admin sign-in',
   dashboard: 'Your store at a glance', pos: 'Scan or tap items to bill', sales: 'Invoices, returns and credit notes',
@@ -252,9 +265,27 @@ function topbar(page) {
   const title = (visiblePages().find(p => p[0] === page) || [])[1] || '';
   $('#crumbs').innerHTML = `<span>${esc(sec)}</span><span>/</span><b>${esc(title)}</b>`;
   const d = new Date().toLocaleDateString('en-IN', {weekday: 'short', day: 'numeric', month: 'short'});
+  const who = ME.name || ME.user || '';
+  const ini = who.split(/\s+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase();
   $('#tbRight').innerHTML = `<span class="datechip">${d}</span><button class="iconbtn" id="themeBtn" title="Toggle dark mode" aria-label="Toggle dark mode">${ic(theme() === 'dark' ? 'sun' : 'moon')}</button>` +
-    (page !== 'pos' && !ME.platform ? `<a class="btn p" href="#pos">${ic('plus', 16)}<span class="lbl">New bill</span></a>` : '');
+    (page !== 'pos' && !ME.platform ? `<a class="btn p" href="#pos">${ic('plus', 16)}<span class="lbl">New bill</span></a>` : '') +
+    `<button class="avbtn" id="avBtn" aria-haspopup="true" aria-label="Account menu"><span class="av">${esc(ini)}</span><span class="nm">${esc(who.split(' ')[0])}</span></button>
+    <div class="pmenu" id="pmenu"><div class="who"><b>${esc(who)}</b><span>${ME.platform ? 'Platform admin · ' + esc(ME.user) : esc(ME.role) + ' · shop ' + esc((ME.shop || {}).code || '')}</span></div>
+      <a href="#${ME.platform ? 'paccount' : 'settings'}">${ic('paccount', 16)} ${ME.platform ? 'My account & password' : 'Settings & password'}</a>
+      <button id="pmTheme">${ic(theme() === 'dark' ? 'sun' : 'moon', 16)} ${theme() === 'dark' ? 'Light' : 'Dark'} mode</button>
+      <button class="d" id="pmOut">${ic('logout', 16)} Sign out</button></div>`;
+  $('#avBtn').onclick = e => { e.stopPropagation(); $('#pmenu').classList.toggle('open'); };
+  $('#pmOut').onclick = signOut;
+  $('#pmTheme').onclick = () => $('#themeBtn').click();
   $('#themeBtn').onclick = () => { const t = theme() === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch (e) {} topbar(page); };
+}
+const BNAV_ICON = {dashboard: 'dashboard', pos: 'pos', sales: 'sales', products: 'products', customers: 'customers', register: 'register', shops: 'shops', paudit: 'paudit', paccount: 'paccount'};
+function bottomNav(page) {
+  const keys = ME.platform ? ['shops', 'paudit', 'paccount'] : can('manager') ? ['dashboard', 'pos', 'sales', 'products'] : ['pos', 'sales', 'customers', 'register'];
+  const label = k => ({dashboard: 'Home', pos: 'Billing', sales: 'Sales', products: 'Products', customers: 'Customers', register: 'Register', shops: 'Shops', paudit: 'Activity', paccount: 'Account'}[k]);
+  $('#bnav').innerHTML = keys.map(k => `<a href="#${k}" class="${k === page ? 'on' : ''}">${ic(BNAV_ICON[k], 20)}<span>${label(k)}</span></a>`).join('') +
+    (ME.platform ? '' : `<button type="button" id="bnMore">${ic('settings', 20)}<span>More</span></button>`);
+  if ($('#bnMore')) $('#bnMore').onclick = () => document.body.classList.add('nav-open');
 }
 function decorateHead(page) {
   const h = main.querySelector(':scope > h2:first-child');
@@ -341,9 +372,9 @@ function renderProducts() {
     <td class="r nw"><button class="btn sm" onclick="productForm(${p.id})">Edit</button> ${more(`<button onclick="adjustForm(${p.id})">Adjust stock</button><button onclick="productHistory(${p.id})">Batches & history</button><button class="d" onclick="delProduct(${p.id})">Delete product</button>`)}</td></tr>`; }).join(''), 'No products found.');
   $('#pall').onchange = e => $('#plist').querySelectorAll('.psel').forEach(c => c.checked = e.target.checked);
 }
-window.productForm = async id => {
+window.productForm = async (id, pre) => {
   if (!PRODUCTS.length) PRODUCTS = await api('GET', '/api/products');
-  const p = id ? PRODUCTS.find(x => x.id === id) : {gst: 5, unit: 'pcs'};
+  const p = id ? PRODUCTS.find(x => x.id === id) : {gst: 5, unit: 'pcs', ...(pre || {})};
   modal(id ? 'Edit product' : 'New product', `<div class="form">
     ${fld('name', 'Name *', p.name, 'text', 'required', 'full')}
     ${fld('sku', 'SKU (auto if empty)', p.sku)}${fld('barcode', 'Barcode', p.barcode)}
@@ -353,7 +384,7 @@ window.productForm = async id => {
     ${fld('price', 'Selling price (incl. GST) *', p.price, 'number', 'step="0.01" min="0" required')}${sel('gst', 'GST %', GSTS, p.gst)}
     ${fld('reorder', 'Reorder level', p.reorder, 'number', 'step="any" min="0"')}${id ? `<div><label>Nearest expiry</label><p class="mute" style="margin:9px 0 0">${p.expiry ? esc(p.expiry) : '—'} · tracked per batch</p></div>` : fld('expiry', 'Expiry (opening batch)', '', 'date')}
     ${id ? '' : fld('stock', 'Opening stock', 0, 'number', 'step="any" min="0"') + fld('batch_no', 'Opening batch no', 'OPENING') + whField('warehouse_id', 'Opening stock godown')}</div>`,
-    async d => { await api(id ? 'PUT' : 'POST', '/api/products' + (id ? '/' + id : ''), d); toast('Product saved'); if ($('#plist')) loadProducts(); });
+    async d => { await api(id ? 'PUT' : 'POST', '/api/products' + (id ? '/' + id : ''), d); toast('Product saved'); if ($('#plist')) loadProducts(); if ($('#pg')) pagePOS(); });
 };
 window.delProduct = guard(async id => { if (!confirm('Delete this product? Past invoices are kept.')) return; await api('DELETE', '/api/products/' + id); toast('Deleted'); loadProducts(); });
 window.adjustForm = async (id, wid, batchId) => {
@@ -796,10 +827,12 @@ async function pageSettings() {
     ${fld('loyalty_earn_per', 'Earn 1 point for every ₹', s.loyalty_earn_per, 'number', 'step="1" min="1"')}${fld('loyalty_point_value', 'Value of 1 point when redeemed ₹', s.loyalty_point_value, 'number', 'step="0.01" min="0"')}</div><div class="acts"><button class="btn p">Save</button></div></form>` : ''}
     <form class="card" id="sf2"><b>Change my password</b><div class="form" style="margin-top:10px">${fld('old', 'Current password', '', 'password', 'required', 'full')}${fld('new', 'New password (min 6)', '', 'password', 'required minlength="6"', 'full')}</div><div class="acts"><button class="btn p">Change</button></div></form>
     ${admin ? `<div class="card"><b>Backup</b><p class="mute">Download a full copy of the database (all products, bills, customers, accounts). Keep it somewhere safe — e.g. Google Drive — every week.</p><div class="acts"><a class="btn p" href="/api/backup">Download backup</a></div></div>` : ''}
+    <div class="card"><b>Signed in</b><p class="mute">${esc(ME.name || ME.user)} (${esc(ME.user)}) · ${esc(ME.role)} · shop code <b>${esc((ME.shop || {}).code || '')}</b></p><div class="acts"><button class="btn d" id="soBtn">${ic('logout', 16)} Sign out</button></div></div>
     <div class="card"><b>Keyboard shortcuts (Billing)</b><p class="mute">F2 – search / scan · F4 – customer · F8 – hold bill · F9 – checkout · Esc – close dialog</p></div></div>`;
   const grab = f => { const o = {}; new FormData(f).forEach((v, k) => o[k] = v); return o; };
   const saveCfg = guard(async e => { e.preventDefault(); CFG = await api('PUT', '/api/settings', grab(e.target)); toast('Saved'); });
   if (admin) { $('#sf1').onsubmit = saveCfg; $('#sf3').onsubmit = saveCfg; }
+  $('#soBtn').onclick = signOut;
   $('#sf2').onsubmit = guard(async e => { e.preventDefault(); await api('POST', '/api/change-password', grab(e.target)); e.target.reset(); toast('Password changed'); });
 }
 
@@ -813,7 +846,7 @@ async function pagePOS() {
   const cats = [...new Set(POS.products.map(p => p.category).filter(Boolean))].sort();
   main.innerHTML = `<div class="pos"><div><div class="row"><input class="grow" id="ps" placeholder="Search items or scan barcode / SKU  ·  F2" autocomplete="off">
     ${WH.length > 1 ? `<select id="pwh" style="width:auto" title="Billing from godown">${WH.map(w => `<option value="${w.id}" ${w.id === POS.wid ? 'selected' : ''}>Billing from: ${esc(w.name)}</option>`).join('')}</select>` : ''}
-    <button class="btn" id="pholds">${ic('clock', 16)} Held bills (${holds.length})</button></div>
+    <button class="btn" id="pcust" title="Add an item that is not in the product list">${ic('plus', 16)} Custom item</button><button class="btn" id="pholds">${ic('clock', 16)} Held bills (${holds.length})</button></div>
     <div class="chips"><button class="chip ${POS.cat ? '' : 'on'}" data-c="">All</button>${cats.map(c => `<button class="chip ${POS.cat === c ? 'on' : ''}" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div><div class="pgrid" id="pg"></div></div>
   <div class="card cart" id="cartbox"><div class="chead">${ic('pos')}<span class="grow">Current bill</span>${POS.holdId ? '<span class="pill o">resumed</span>' : ''}<span class="badge" id="ccount">0</span></div>
     <div class="cbody"><table id="ct"></table>
@@ -821,7 +854,7 @@ async function pagePOS() {
       <div class="full"><label>Customer (F4)</label><div style="display:flex;gap:6px"><select name="pc">${[['', 'Walk-in customer'], ...POS.customers.map(c => [c.id, c.name + (c.phone ? ' · ' + c.phone : '')])].map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}</select><button type="button" class="btn" id="pcnew" title="New customer">+</button></div><div class="sm mute" id="pcinfo"></div></div>
       <div class="full"><label>Payment</label><div class="seg" id="pmodes">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card'], ['split', 'Split'], ['credit', 'Udhaar']].map(([k, t]) => `<button type="button" data-m="${k}" class="${k === 'cash' ? 'on' : ''}">${t}</button>`).join('')}</div></div>
       ${fld('pd', 'Discount (₹ or %)', '', 'text', 'placeholder="0 or 5%"')}<div id="ptsbox" style="display:none">${fld('pr', 'Redeem points', '', 'number', 'step="1" min="0"')}</div>
-      <div id="cashbox">${fld('ptend', 'Cash received ₹', '', 'number', 'step="0.01" min="0"')}</div>
+      <div id="cashbox">${fld('ptend', 'Cash received ₹', '', 'number', 'step="0.01" min="0"')}<div class="qcash">${[100, 200, 500, 2000].map(v => `<button type="button" data-q="${v}">₹${v}</button>`).join('')}<button type="button" data-q="exact">Exact</button></div></div>
       <div id="paidbox" style="display:none">${fld('pp', 'Paid now ₹', 0, 'number', 'step="0.01" min="0"')}</div>
       <div id="splitbox" style="display:none" class="full"><div class="form f3">${fld('sc', 'Cash', '', 'number', 'step="0.01" min="0"')}${fld('su', 'UPI', '', 'number', 'step="0.01" min="0"')}${fld('sk', 'Card', '', 'number', 'step="0.01" min="0"')}</div></div>
     </div>
@@ -838,7 +871,7 @@ async function pagePOS() {
     if (!q) return;
     let m = POS.products.filter(p => (p.barcode && p.barcode.toLowerCase() === q) || p.sku.toLowerCase() === q);
     if (m.length !== 1) m = posFilter(q);
-    if (m.length === 1) { posAdd(m[0].id); search.value = ''; posGrid(); } else toast(m.length ? 'Multiple matches - tap the item' : 'No item found', !m.length);
+    if (m.length === 1) { posAdd(m[0].id); search.value = ''; posGrid(); } else if (m.length) toast('Multiple matches - tap the item'); else notFound(search.value.trim());
   };
   main.querySelectorAll('.chip').forEach(b => b.onclick = () => { POS.cat = b.dataset.c; main.querySelectorAll('.chip').forEach(x => x.classList.toggle('on', x === b)); posGrid(); });
   POS.mode = 'cash';
@@ -858,8 +891,36 @@ async function pagePOS() {
     if (POS.cart.length && !confirm('Switching godown will clear the current bill. Continue?')) { $('#pwh').value = POS.wid; return; }
     POS.cart = []; POS.holdId = null; try { localStorage.setItem('pos_wid', $('#pwh').value); } catch (e) {} pagePOS();
   };
+  $('#pcust').onclick = () => customItem();
+  main.querySelectorAll('.qcash button').forEach(b => b.onclick = () => { N('ptend').value = b.dataset.q === 'exact' ? posTotals().total : b.dataset.q; posRender(); });
+  if (window.IntersectionObserver) {  // hide the floating cart bar while the bill itself is on screen
+    POS.io && POS.io.disconnect();
+    POS.io = new IntersectionObserver(es => { POS.cartVisible = es[0].isIntersecting; $('#cartbar') && $('#cartbar').classList.toggle('hide', POS.cartVisible || !POS.cart.length); });
+    POS.io.observe(main.querySelector('#cartbox .cfoot'));
+  }
   $('#cartbar').onclick = () => $('#cartbox').scrollIntoView({behavior: 'smooth', block: 'start'});
   posGrid(); posRender(); if (matchMedia('(min-width: 961px)').matches) search.focus();
+}
+let CUSTOM_SEQ = 0;
+function customItem(pre = {}) {
+  const {form} = modal('Custom item', `<p class="mute" style="margin-top:0">For loose or one-off items that are not in your product list. Stock is not tracked.</p>
+    <div class="form">${fld('name', 'Item name *', pre.name || '', 'text', 'required maxlength="80" placeholder="e.g. Loose chana, Carry bag"', 'full')}
+    ${fld('price', 'Price per unit (incl. GST) *', '', 'number', 'step="0.01" min="0" required')}${fld('qty', 'Quantity *', 1, 'number', 'step="any" min="0.001" required')}
+    ${sel('unit', 'Unit', UNITS, 'pcs')}${sel('gst', 'GST %', GSTS, 0)}</div>`, async d => {
+    if (!(+d.qty > 0)) throw new Error('Enter a quantity');
+    POS.cart.push({id: 'c' + (++CUSTOM_SEQ), custom: true, name: d.name.trim(), price: +d.price, mrp: +d.price, gst: +d.gst, unit: d.unit, stock: Infinity, qty: +d.qty});
+    posRender(); toast('Added ' + d.name.trim());
+  }, {label: 'Add to bill'});
+  form.price.focus();
+}
+function notFound(code) {
+  const m = modal('Item not found', `<p>No product matches <b>${esc(code)}</b>.</p><p class="mute">Add it to this bill as a custom item${can('manager') ? ', or create it as a new product with this barcode' : ''}.</p>`, null,
+    {extra: `<button type="button" class="btn" data-ci>Add as custom item</button>${can('manager') ? '<button type="button" class="btn p" data-np>Create product</button>' : ''}`});
+  m.form.querySelector('[data-ci]').onclick = () => { m.close(); customItem({name: /^\d+$/.test(code) ? '' : code}); };
+  if (m.form.querySelector('[data-np]')) m.form.querySelector('[data-np]').onclick = async () => {
+    m.close(); PRODUCTS = await api('GET', '/api/products');
+    await productForm(null, /^[0-9A-Za-z-]+$/.test(code) && /\d/.test(code) ? {barcode: code} : {name: code});
+  };
 }
 const hue = s => { let h = 0; for (const c of String(s || '')) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
 const posFilter = q => POS.products.filter(p => (!POS.cat || p.category === POS.cat) && (!q || (p.name + ' ' + p.sku + ' ' + (p.barcode || '') + ' ' + p.category + ' ' + (p.brand || '')).toLowerCase().includes(q)));
@@ -897,7 +958,7 @@ function posTotals() {
 }
 function posRender() {
   $('#ct').innerHTML = POS.cart.map((l, i) =>
-    `<tr><td><div class="iname">${esc(l.name)}</div><span class="mute sm">${money(l.price)} / ${esc(l.unit)}</span></td><td class="nw"><span class="step"><button type="button" data-dec="${i}" aria-label="Less">${ic('minus', 14)}</button><input type="number" step="any" min="0" value="${l.qty}" data-i="${i}" class="qin" aria-label="Quantity"><button type="button" data-inc="${i}" aria-label="More">${ic('plus', 14)}</button></span></td><td class="r"><b>${money(l.qty * l.price)}</b></td><td style="width:28px"><button class="rm" data-rm="${i}" aria-label="Remove">${ic('x', 16)}</button></td></tr>`).join('') +
+    `<tr><td><div class="iname">${esc(l.name)}${l.custom ? '<span class="cpill">custom</span>' : ''}</div><span class="mute sm">${money(l.price)} / ${esc(l.unit)}</span></td><td class="nw"><span class="step"><button type="button" data-dec="${i}" aria-label="Less">${ic('minus', 14)}</button><input type="number" step="any" min="0" value="${l.qty}" data-i="${i}" class="qin" aria-label="Quantity"><button type="button" data-inc="${i}" aria-label="More">${ic('plus', 14)}</button></span></td><td class="r"><b>${money(l.qty * l.price)}</b></td><td style="width:28px"><button class="rm" data-rm="${i}" aria-label="Remove">${ic('x', 16)}</button></td></tr>`).join('') +
     (POS.cart.length ? '' : `<tr><td colspan="4"><div class="empty">${ic('pos', 30)}<p>Cart is empty<br><span class="sm">Scan a barcode or tap an item to start</span></p></div></td></tr>`);
   $('#ct').querySelectorAll('[data-inc]').forEach(b => b.onclick = () => { const l = POS.cart[+b.dataset.inc]; if (l.qty + 1 > l.stock + 1e-9) return toast(`Only ${qtyf(l.stock)} ${l.unit} in stock`, true); l.qty = +(l.qty + 1).toFixed(3); posRender(); });
   $('#ct').querySelectorAll('[data-dec]').forEach(b => b.onclick = () => { const i = +b.dataset.dec, l = POS.cart[i]; l.qty = +(l.qty - 1).toFixed(3); if (l.qty <= 0) POS.cart.splice(i, 1); posRender(); });
@@ -927,7 +988,7 @@ function posRender() {
   const nItems = POS.cart.length;
   $('#ccount').textContent = nItems;
   $('#pco').innerHTML = nItems ? `Charge ${money(t.total)} <kbd>F9</kbd>` : 'Checkout <kbd>F9</kbd>';
-  $('#cartbar').classList.toggle('hide', !nItems);
+  $('#cartbar').classList.toggle('hide', !nItems || !!POS.cartVisible);
   $('#cartbar').innerHTML = `<span>${ic('pos', 18)} ${nItems} item${nItems === 1 ? '' : 's'}</span><span>${money(t.total)} →</span>`;
 }
 const posCheckout = guard(async () => {
@@ -935,7 +996,7 @@ const posCheckout = guard(async () => {
   const btn = $('#pco'); btn.disabled = true;
   try {
     const t = posTotals();
-    const r = await api('POST', '/api/sales', {items: POS.cart.map(l => ({product_id: l.id, qty: l.qty})), customer_id: N('pc').value || null, warehouse_id: POS.wid,
+    const r = await api('POST', '/api/sales', {items: POS.cart.map(l => l.custom ? {custom: {name: l.name, price: l.price, gst: l.gst, unit: l.unit}, qty: l.qty} : {product_id: l.id, qty: l.qty}), customer_id: N('pc').value || null, warehouse_id: POS.wid,
       payment_mode: POS.mode, discount: t.disc, paid: N('pp').value || 0, redeem_points: t.pts || 0, hold_id: POS.holdId,
       split: {cash: N('sc').value, upi: N('su').value, card: N('sk').value}});
     const tend = POS.mode === 'cash' && N('ptend').value !== '' ? +N('ptend').value - r.total : null;
@@ -962,7 +1023,7 @@ function posHolds(holds) {
   m.form.querySelectorAll('[data-r]').forEach(b => b.onclick = () => {
     if (POS.cart.length && !confirm('Current cart will be replaced. Continue?')) return;
     const h = holds.find(x => x.id == b.dataset.r);
-    POS.cart = h.data.cart.map(l => { const p = POS.products.find(x => x.id === l.id); return p ? {...l, price: p.price, mrp: p.mrp, stock: p.stock, qty: Math.min(l.qty, p.stock)} : null; }).filter(l => l && l.qty > 0);
+    POS.cart = h.data.cart.map(l => { if (l.custom) return {...l, stock: Infinity}; const p = POS.products.find(x => x.id === l.id); return p ? {...l, price: p.price, mrp: p.mrp, stock: p.stock, qty: Math.min(l.qty, p.stock)} : null; }).filter(l => l && l.qty > 0);
     POS.holdId = h.id; POS.restore = h.data; m.close(); pagePOS();
   });
   m.form.querySelectorAll('[data-d]').forEach(b => b.onclick = guard(async () => { await api('DELETE', '/api/holds/' + b.dataset.d); m.close(); toast('Deleted'); pagePOS(); }));
@@ -989,7 +1050,7 @@ async function pageShops() {
   const t = todayStr(), soon = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
   const expired = sh => sh.expires_on && sh.expires_on < t;
   const act = list.filter(x => x.status === 'active' && !expired(x)).length;
-  main.innerHTML = `<h2>Shops</h2><div class="row"><button class="btn p" id="snew">+ Add shop</button><input class="grow" id="sq" placeholder="Search shop, code, owner, phone, city"></div>
+  main.innerHTML = `<h2>Shops</h2><div class="row"><button class="btn p" id="snew">+ Add shop</button><input class="grow" id="sq" placeholder="Search shop, code, owner, phone, city"><a class="btn" href="/api/platform/backup-all">Download all shops</a><button class="btn" id="srestore">Restore all</button></div>
     <div class="kpis">${kpi('Total shops', list.length, 'each with its own database', 'shops', 'hero')}${kpi('Active', act, 'can sign in now', 'trend')}
     ${kpi('Paused / expired', list.length - act, 'cannot sign in', 'alert', list.length - act ? 't-red' : '')}${kpi('Expiring in 7 days', list.filter(x => x.expires_on && x.expires_on >= t && x.expires_on <= soon).length, 'renew soon', 'calendar', 't-amber')}
     ${kpi('Sales this month', shortMoney(list.reduce((a, x) => a + x.sales_month, 0)), list.reduce((a, x) => a + x.bills_month, 0) + ' bills across shops', 'sales', 't-blue')}</div>
@@ -1001,7 +1062,7 @@ async function pageShops() {
       return `<tr><td><b>${esc(x.name)}</b><br><span class="sm mute">${esc(x.slug)}</span></td><td>${esc(x.owner_name || '—')}<br><span class="sm mute">${esc(x.phone || '')}</span></td><td>${esc(x.city || '—')}</td>
         <td class="r">${x.users}</td><td class="r">${x.products}</td><td class="r">${x.bills_month}<br><span class="sm mute">${shortMoney(x.sales_month)}</span></td><td class="nw">${x.last_sale ? esc(x.last_sale.slice(0, 10)) : '<span class="mute">never</span>'}</td>
         <td class="nw">${x.expires_on ? `<span class="${expired(x) ? 'low' : x.expires_on <= soon ? 'warn' : ''}">${esc(x.expires_on)}</span>` : '<span class="mute">No expiry</span>'}</td><td><span class="pill ${st[0]}">${st[1]}</span></td>
-        <td class="r nw"><button class="btn sm ${x.status === 'active' ? '' : 'p'}" data-tog="${x.id}">${x.status === 'active' ? 'Pause' : 'Activate'}</button> ${more(`<button data-ed="${x.id}">Edit details / expiry</button><button data-pw="${x.id}">Reset password</button><a href="/api/platform/shops/${x.id}/backup">Download backup</a><button class="d" data-del="${x.id}">Delete shop</button>`)}</td></tr>`; }).join('');
+        <td class="r nw"><button class="btn sm ${x.status === 'active' ? '' : 'p'}" data-tog="${x.id}">${x.status === 'active' ? 'Pause' : 'Activate'}</button> ${more(`<button data-ed="${x.id}">Edit details / expiry</button><button data-pw="${x.id}">Reset password</button><a href="/api/platform/shops/${x.id}/backup">Download backup</a><button data-rs="${x.id}">Restore from backup</button><button class="d" data-del="${x.id}">Delete shop</button>`)}</td></tr>`; }).join('');
     $('#slist').innerHTML = table(['Shop', 'Owner', 'City', ['Users', 'r'], ['Products', 'r'], ['Bills (month)', 'r'], 'Last sale', 'Access till', 'Status', ''], rowsHtml, list.length ? 'No shops match.' : 'No shops yet. Click “Add shop” to create the first one.');
     const on = (k, fn) => $('#slist').querySelectorAll(`[data-${k}]`).forEach(b => b.onclick = () => fn(list.find(x => x.id == b.dataset[k])));
     on('tog', guard(async x => { const to = x.status === 'active' ? 'suspended' : 'active';
@@ -1019,6 +1080,14 @@ async function pageShops() {
     ${fld('notes', 'Notes (plan, payment…)', x.notes, 'text', '', 'full')}</div><p class="mute sm">Shop code <b>${esc(x.slug)}</b> cannot be changed.</p>`,
     async d => { await api('PUT', '/api/platform/shops/' + x.id, d); toast('Saved'); route(); });
   $('#sq').oninput = draw; draw();
+  const upload = async (url, file) => { const fd = new FormData(); fd.append('file', file);
+    const r = await fetch(url, {method: 'POST', body: fd}); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'Error ' + r.status); return j; };
+  $('#srestore').onclick = () => modal('Restore all shops', `<p>Upload a zip made with <b>Download all shops</b>. It replaces the shop list and every shop's data with the backup.</p>
+    <p class="mute">Use this after the server was reset. Shops created after that backup will be removed.</p><input type="file" name="f" accept=".zip,application/zip" required>`,
+    async (d, form) => { const f = form.f.files[0]; if (!f) throw new Error('Choose the zip file'); const r = await upload('/api/platform/restore-all', f); toast(`Restored ${r.shops} shops`); route(); }, {label: 'Restore'});
+  $('#slist').addEventListener('click', e => { const b = e.target.closest('[data-rs]'); if (!b) return; const x = list.find(y => y.id == b.dataset.rs);
+    modal('Restore ' + x.name, `<p>Upload a <b>.db</b> backup of this shop (from <i>Download backup</i>). It replaces this shop's current data.</p><input type="file" name="f" accept=".db" required>`,
+      async (d, form) => { const f = form.f.files[0]; if (!f) throw new Error('Choose the .db file'); await upload(`/api/platform/shops/${x.id}/restore`, f); toast(x.name + ' restored'); route(); }, {label: 'Restore'}); });
   $('#snew').onclick = () => {
     const pw = genPass();
     const {form} = modal('Add shop', `<div class="form">${fld('name', 'Shop name *', '', 'text', 'required placeholder="e.g. Sharma Kirana Store"', 'full')}

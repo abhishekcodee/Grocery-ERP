@@ -338,7 +338,42 @@ details.more .pop .d:hover{background:var(--red-50)}
   .row .grow{min-width:100%}
   #toast{left:12px;right:12px;bottom:84px;align-items:stretch}
 }
-@media print{#nav,.topbar,#toast{display:none}main{padding:0}}
+/* login tabs & password eye */
+.ltabs{grid-template-columns:1fr 1fr;margin-bottom:22px}
+.pw{position:relative}.pw input{padding-right:44px}
+.pw button{position:absolute;right:4px;top:50%;transform:translateY(-50%);border:0;background:none;color:var(--mute);width:38px;height:38px;border-radius:8px;cursor:pointer;display:grid;place-items:center}
+.pw button:hover{background:var(--hover)}
+/* profile menu */
+.avbtn{display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--surface);border-radius:99px;padding:3px 10px 3px 3px;cursor:pointer;color:var(--ink);font-weight:500;font-size:13px}
+.avbtn .av{width:30px;height:30px;border-radius:50%;background:var(--brand-50);color:var(--brand);display:grid;place-items:center;font-weight:700;font-size:12px}
+.avbtn:hover{background:var(--hover)}
+.pmenu{position:absolute;right:0;top:calc(100% + 8px);min-width:230px;background:var(--raised);border:1px solid var(--line);border-radius:12px;box-shadow:var(--sh-3);padding:6px;z-index:70;display:none}
+.pmenu.open{display:block;animation:pop .14s ease}
+.pmenu .who{padding:10px 12px 12px;border-bottom:1px solid var(--line-2);margin-bottom:4px}
+.pmenu .who b{display:block}.pmenu .who span{font-size:12px;color:var(--mute)}
+.pmenu a,.pmenu button{display:flex;align-items:center;gap:10px;width:100%;border:0;background:none;text-align:left;padding:9px 12px;border-radius:8px;color:var(--ink);font-size:13.5px;font-weight:500;cursor:pointer;text-decoration:none}
+.pmenu a:hover,.pmenu button:hover{background:var(--hover)}
+.pmenu .d{color:var(--red)}.pmenu .d:hover{background:var(--red-50)}
+.tb-right{position:relative}
+/* mobile bottom navigation */
+#bnav{display:none}
+@media(max-width:960px){
+  #bnav{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;position:fixed;left:0;right:0;bottom:0;z-index:30;background:color-mix(in srgb,var(--surface) 94%,transparent);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+  #bnav a,#bnav button{display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 2px;border:0;background:none;color:var(--mute);font-size:11px;font-weight:500;text-decoration:none;border-radius:10px;cursor:pointer}
+  #bnav .on{color:var(--brand)}
+  #bnav .on .ic{background:var(--brand-50);border-radius:99px;padding:3px 14px;box-sizing:content-box}
+  #app[style*="none"]~#bnav{display:none}
+  main{padding-bottom:110px}
+  #cartbar{bottom:calc(76px + env(safe-area-inset-bottom))}
+  #toast{bottom:150px}
+  .avbtn .nm{display:none}.avbtn{padding:3px}
+}
+/* POS extras */
+.qcash{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.qcash button{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:5px 10px;font-size:12.5px;font-weight:600;cursor:pointer;color:var(--ink-2)}
+.qcash button:hover{background:var(--hover)}
+.cpill{font-size:10.5px;font-weight:600;color:var(--violet);background:var(--violet-50);padding:1px 6px;border-radius:99px;margin-left:4px}
+@media print{#nav,.topbar,#toast,#bnav{display:none}main{padding:0}}
 </style>
 </head>
 <body>
@@ -360,13 +395,14 @@ details.more .pop .d:hover{background:var(--red-50)}
   <section class="login-panel">
     <form id="loginForm">
       <div class="mlogo"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 11-1 9M19 11l-4-7M2 11h20M3.5 11l1.6 7.4a2 2 0 0 0 2 1.6h9.8a2 2 0 0 0 2-1.6l1.7-7.4M4.5 15.5h15M5 11l4-7M9 11l1 9"/></svg></div>
+      <div class="seg ltabs" role="tablist"><button type="button" data-mode="shop" class="on">Shop staff</button><button type="button" data-mode="platform">Platform admin</button></div>
       <h2>Welcome back</h2><p class="mute">Sign in to your store account</p>
       <div class="fg" id="shopfg"><label for="ls">Shop code</label><input id="ls" autocomplete="organization" autocapitalize="none" spellcheck="false" placeholder="e.g. sharma-kirana"></div>
       <div class="fg"><label for="lu" id="lul">Username</label><input id="lu" autocomplete="username" autocapitalize="none" spellcheck="false"></div>
-      <div class="fg"><label for="lp">Password</label><input id="lp" type="password" autocomplete="current-password" placeholder="••••••••"></div>
+      <div class="fg"><label for="lp">Password</label><div class="pw"><input id="lp" type="password" autocomplete="current-password" placeholder="••••••••"><button type="button" id="lpeye" aria-label="Show password" title="Show password"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>
       <div class="err" id="le"></div>
-      <button class="btn p">Sign in</button>
-      <p class="hint">Trouble signing in? Ask your store admin to reset your password.<br><a href="#" id="platLink">Platform admin sign in</a></p>
+      <button class="btn p" id="lbtn">Sign in</button>
+      <p class="hint">Username is not case-sensitive. You can type the shop code or the shop name.<br>Forgot password? Ask your shop owner or the platform admin to reset it.<a href="#" id="platLink" hidden></a></p>
     </form>
   </section>
 </div>
@@ -382,6 +418,7 @@ details.more .pop .d:hover{background:var(--red-50)}
     <main id="main"></main>
   </div>
 </div>
+<nav id="bnav" aria-label="Quick navigation"></nav>
 <div id="toast"></div>
 <script src="/static/app.js"></script>
 </body>

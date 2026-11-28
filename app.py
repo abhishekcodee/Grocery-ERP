@@ -606,7 +606,7 @@ def paudit(action, detail=""):
 @app.post("/api/login")
 def login():
     d = body()
-    code = str(d.get("shop", "") or "").strip().lower()
+    code = re.sub(r"\s+", "-", str(d.get("shop", "") or "").strip().lower())
     username, password = str(d.get("username", "")).strip(), str(d.get("password", ""))
     if not code:  # platform admin
         sa = mone("SELECT * FROM super_admins WHERE username=?", (username.lower(),))
@@ -619,11 +619,18 @@ def login():
         paudit("Login")
         return jsonify(platform=True, user=sa["username"], name=sa["name"])
     shop = mone("SELECT * FROM shops WHERE slug=?", (code,))
+    if not shop:  # staff often type the shop name instead of its code
+        squash = re.sub(r"[^a-z0-9]", "", code)
+        hits = [x for x in mrows("SELECT * FROM shops WHERE status<>'deleted'")
+                if squash and squash in (re.sub(r"[^a-z0-9]", "", x["slug"]), re.sub(r"[^a-z0-9]", "", x["name"].lower()))]
+        shop = hits[0] if len(hits) == 1 else None
+    if not shop:
+        raise ApiError("Shop code \"%s\" not found. Check the code with your shop owner." % code, 401)
     why = shop_block(shop)
     if why:
         raise ApiError(why, 403 if shop and shop["status"] != "deleted" else 401)
     g.shop, g.dbpath = shop, shop_path(shop)
-    u = one("SELECT * FROM users WHERE username=?", (username,))
+    u = one("SELECT * FROM users WHERE username=? COLLATE NOCASE ORDER BY (username=?) DESC, id LIMIT 1", (username, username))
     if not u or not u["active"] or not check_password_hash(u["password_hash"], password):
         raise ApiError("Wrong username or password", 401)
     session.clear()
@@ -735,7 +742,7 @@ def p_shop_reset(i):
     c = _connect(shop_path(shop))
     try:
         un = str(d.get("username") or "").strip()
-        u = c.execute("SELECT * FROM users WHERE username=?", (un,)).fetchone() if un else \
+        u = c.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE", (un,)).fetchone() if un else \
             c.execute("SELECT * FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1").fetchone()
         if not u:
             raise ApiError("User not found in this shop")
@@ -780,6 +787,120 @@ def p_shop_delete(i):
     # the database file is kept on disk (renamed slug frees the code); nothing is merged anywhere
     mdb().execute("UPDATE shops SET status='deleted', slug=slug||'~del'||id WHERE id=?", (i,))
     paudit("Shop deleted", "%s (%s) - database file kept" % (shop["name"], shop["slug"]))
+    return jsonify(ok=True)
+
+
+def _sqlite_copy(src_path, dst_path):
+    src, dst = sqlite3.connect(src_path), sqlite3.connect(dst_path)
+    src.backup(dst)
+    src.close()
+    dst.close()
+
+
+def _valid_shop_db(path):
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+        ok = c.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('users','products','sales')").fetchone()[0] == 3
+        c.close()
+        return ok
+    except sqlite3.Error:
+        return False
+
+
+@app.get("/api/platform/backup-all")
+def p_backup_all():
+    """One zip with the master database and every shop database (restore it with /api/platform/restore-all)."""
+    import zipfile
+    tmp = tempfile.mkdtemp()
+    zpath = os.path.join(tmp, "all.zip")
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        _sqlite_copy(MASTER_DB, os.path.join(tmp, "master.db"))
+        z.write(os.path.join(tmp, "master.db"), "master.db")
+        for sh in mrows("SELECT * FROM shops"):
+            src = shop_path(sh)
+            if os.path.exists(src):
+                name = os.path.basename(sh["db_file"]) if not os.path.isabs(sh["db_file"]) else "%s-legacy.db" % sh["slug"]
+                _sqlite_copy(src, os.path.join(tmp, name))
+                z.write(os.path.join(tmp, name), "shops/" + name)
+    paudit("Full backup downloaded")
+    resp = send_file(zpath, as_attachment=True, download_name="grocery-erp-all-shops-%s.zip" % datetime.now().strftime("%Y%m%d-%H%M"))
+
+    def _clean():
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+    resp.call_on_close(_clean)
+    return resp
+
+
+@app.post("/api/platform/restore-all")
+def p_restore_all():
+    """Restore a zip made by backup-all: master database plus every shop database. Replaces the current data."""
+    import zipfile
+    f = request.files.get("file")
+    if not f:
+        raise ApiError("Choose the backup .zip file")
+    tmp = tempfile.mkdtemp()
+    try:
+        zpath = os.path.join(tmp, "in.zip")
+        f.save(zpath)
+        try:
+            z = zipfile.ZipFile(zpath)
+        except zipfile.BadZipFile:
+            raise ApiError("Not a backup zip")
+        names = z.namelist()
+        if "master.db" not in names:
+            raise ApiError("This zip has no master.db - use a file from 'Download all shops'")
+        shop_files = [n for n in names if re.match(r"^shops/[A-Za-z0-9_.-]+\.db$", n)]
+        z.extract("master.db", tmp)
+        for n in shop_files:
+            z.extract(n, tmp)
+        mpath = os.path.join(tmp, "master.db")
+        try:
+            mc = sqlite3.connect(mpath)
+            shops = mc.execute("SELECT slug, db_file FROM shops").fetchall()
+            mc.close()
+        except sqlite3.Error:
+            raise ApiError("master.db in the zip is not valid")
+        for n in shop_files:
+            if not _valid_shop_db(os.path.join(tmp, n)):
+                raise ApiError("%s is not a valid shop database" % n)
+        g.pop("mdb").close() if "mdb" in g else None
+        mc = sqlite3.connect(mpath)
+        for slug, dbf in shops:  # legacy shops pointed at an absolute path: point them at the restored copy
+            if os.path.isabs(dbf):
+                mc.execute("UPDATE shops SET db_file=? WHERE slug=?", ("%s-legacy.db" % slug, slug))
+        mc.commit()
+        mc.close()
+        for n in shop_files:
+            os.replace(os.path.join(tmp, n), os.path.join(SHOPS_DIR, os.path.basename(n)))
+        _sqlite_copy(mpath, MASTER_DB)
+        _READY.clear()
+        init_master()
+        paudit("Full restore", "%d shops, %d database files" % (len(shops), len(shop_files)))
+        return jsonify(shops=len(shops), files=len(shop_files))
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@app.post("/api/platform/shops/<int:i>/restore")
+def p_shop_restore(i):
+    """Replace one shop's database with an uploaded backup (.db from 'Download backup')."""
+    shop = _shop_or_404(i)
+    f = request.files.get("file")
+    if not f:
+        raise ApiError("Choose the shop backup .db file")
+    fd, tmpdb = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        f.save(tmpdb)
+        if not _valid_shop_db(tmpdb):
+            raise ApiError("This is not a Grocery ERP shop backup")
+        _sqlite_copy(tmpdb, shop_path(shop))
+        _READY.discard(shop_path(shop))
+    finally:
+        os.path.exists(tmpdb) and os.remove(tmpdb)
+    paudit("Shop restored from backup", shop["slug"])
     return jsonify(ok=True)
 
 
@@ -854,6 +975,8 @@ def users_create():
         raise ApiError("Invalid role")
     if len(str(d.get("password", ""))) < 6:
         raise ApiError("Password must be at least 6 characters")
+    if one("SELECT 1 FROM users WHERE username=? COLLATE NOCASE", (username,)):
+        raise ApiError("Username already exists")
     cur = db().execute("INSERT INTO users(username,password_hash,name,role) VALUES(?,?,?,?)",
                        (username, generate_password_hash(str(d["password"])), str(d.get("name", "")).strip(), role))
     audit("User created", "%s (%s)" % (username, role))
@@ -1533,8 +1656,18 @@ def sale_create():
             cust = one("SELECT * FROM customers WHERE id=? AND active=1", (cust_id,))
             if not cust:
                 raise ApiError("Customer not found")
-        merged = {}
+        merged, customs = {}, []
         for it in items:
+            if it.get("custom"):  # loose / misc item that is not in the product list: no stock is tracked
+                c = it["custom"] if isinstance(it["custom"], dict) else {}
+                cname, cprice, cgst, cqty = str(c.get("name") or "").strip()[:80], num(c.get("price")), num(c.get("gst")), num(it.get("qty"))
+                if not cname:
+                    raise ApiError("Custom item needs a name")
+                if cprice < 0 or cqty <= 0 or not 0 <= cgst <= 100:
+                    raise ApiError("Invalid price, quantity or GST for %s" % cname)
+                customs.append(({"id": None, "name": cname, "price": cprice, "gst": cgst, "cost": max(0.0, num(c.get("cost"))),
+                                 "mrp": cprice, "hsn": str(c.get("hsn") or ""), "unit": str(c.get("unit") or "pcs")}, cqty))
+                continue
             try:
                 k = int(it["product_id"])
             except (KeyError, TypeError, ValueError):
@@ -1553,6 +1686,12 @@ def sale_create():
             lt = r2(qty * p["price"])
             subtotal += lt
             lines.append((p, qty, lt))
+        for p, qty in customs:
+            lt = r2(qty * p["price"])
+            subtotal += lt
+            lines.append((p, qty, lt))
+        if not lines:
+            raise ApiError("Cart is empty")
         subtotal = r2(subtotal)
         if discount < 0 or discount > subtotal + 0.005:
             raise ApiError("Discount must be between 0 and %.2f" % subtotal)
@@ -1623,8 +1762,8 @@ def sale_create():
         for m, a in pays:
             db().execute("INSERT INTO sale_payments(sale_id,mode,amount) VALUES(?,?,?)", (sid, m, a))
         for p, qty, lt, taxable, gst_amt in prepared:
-            alloc = take_stock(p["id"], wid, qty, "Sale", inv)  # first-expiry-first-out
-            unit_cost = sum(q * c for _, q, c in alloc) / qty if qty else p["cost"]
+            alloc = take_stock(p["id"], wid, qty, "Sale", inv) if p["id"] else []  # first-expiry-first-out
+            unit_cost = sum(q * c for _, q, c in alloc) / qty if alloc else p["cost"]
             si = db().execute("""INSERT INTO sale_items(sale_id,product_id,name,qty,price,gst,line_total,taxable,gst_amt,cost,mrp,hsn)
                                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                               (sid, p["id"], p["name"], qty, p["price"], p["gst"], lt, taxable, gst_amt, round(unit_cost, 4), p["mrp"], p["hsn"])).lastrowid
@@ -1681,6 +1820,8 @@ def sale_get(i):
 
 def restock_item(si, qty, reason, ref, wid=None):
     """Put sold quantity back into the batches it was taken from (older sales without batch records go to the default godown)."""
+    if not si["product_id"]:  # custom item - no stock
+        return
     left = qty
     for a in rows("SELECT * FROM sale_item_batches WHERE sale_item_id=? ORDER BY id", (si["id"],)):
         t = min(a["qty"] - a["returned"], left)

@@ -46,6 +46,7 @@ Set `BACKEND_URL` in `wrangler.toml` (or in the dashboard: Worker â†’ Settings â
   `.github/workflows/deploy-cloudflare.yml` deploys on every push to `main`.
 
 Open `https://grocery-erp.<your-subdomain>.workers.dev` and sign in. Change the admin password right away.
+The Worker pings the backend every 10 minutes (cron trigger) so a free Render instance stays awake, and retries for up to 45 s while it wakes up.
 If the login page says the backend is unreachable, the Render service is still waking up (free plan) or `BACKEND_URL` is wrong.
 
 Local test: run `python app.py`, then `npx wrangler dev --var BACKEND_URL:http://127.0.0.1:5000`.

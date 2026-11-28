@@ -19,7 +19,7 @@ async function api(method, url, body) {
   let data = {};
   try { data = await r.json(); } catch (e) {}
   if (r.status === 401 && url !== '/api/login') { showLogin(); throw new Error('Please sign in'); }
-  if (!r.ok) throw new Error(data.error || ('Error ' + r.status));
+  if (!r.ok) throw new Error(data.error || (r.status >= 502 ? 'Server is not responding right now, please try again in a minute' : 'Error ' + r.status));
   if (method === 'GET' && seq !== ROUTE_SEQ) throw new Error('stale');
   return data;
 }
@@ -123,11 +123,14 @@ const visiblePages = () => PAGES.filter(p => p.length === 1 || can(p[2]));
 function showLogin() { $('#app').style.display = 'none'; $('#login').style.display = 'flex'; $('#lp').focus(); }
 $('#loginForm').onsubmit = async e => {
   e.preventDefault();
+  const btn = $('#loginForm button'), slow = setTimeout(() => { $('#le').textContent = 'Waking up the server, this can take up to a minute…'; }, 4000);
+  btn.disabled = true; btn.textContent = 'Signing in…'; $('#le').textContent = '';
   try {
     await api('POST', '/api/login', {username: $('#lu').value, password: $('#lp').value});
     $('#le').textContent = ''; $('#lp').value = '';
     start();
   } catch (er) { $('#le').textContent = er.message; }
+  finally { clearTimeout(slow); btn.disabled = false; btn.textContent = 'Sign in'; }
 };
 async function start() {
   [ME, CFG] = await Promise.all([api('GET', '/api/me'), api('GET', '/api/settings')]);

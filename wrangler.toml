@@ -9,6 +9,10 @@ directory = "./static"
 binding = "ASSETS"
 run_worker_first = ["/api/*", "/invoice/*", "/print/*", "/static/*"]
 
+[triggers]
+# ping the backend every 10 minutes so the free Render instance stays awake
+crons = ["*/10 * * * *"]
+
 [vars]
 # Public URL of the Flask backend (Render). Can also be changed in the dashboard: Worker > Settings > Variables.
 BACKEND_URL = "https://grocery-erp-api.onrender.com"

@@ -1,7 +1,7 @@
 /* Grocery ERP front-end (vanilla JS) */
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-const money = n => '₹' + Number(n || 0).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const money = n => { n = Number(n || 0); return (n < -0.004 ? '−₹' : '₹') + Math.abs(n).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}); };
 const qtyf = n => Number(Number(n || 0).toFixed(3)).toString();
 const r2 = n => Math.round((Number(n) + 1e-9) * 100) / 100;
 const todayStr = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
@@ -9,6 +9,33 @@ const monthStart = () => todayStr().slice(0, 8) + '01';
 const main = $('#main');
 const N = n => document.querySelector('#main [name="' + n + '"]');
 let ME = {}, CFG = {};
+const ICONS = {
+  dashboard: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+  pos: '<circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/>',
+  sales: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/>',
+  register: '<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/>',
+  products: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12M7.5 4.27l9 5.15"/>',
+  stock: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/>',
+  purchases: '<path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2M15 18H9M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/>',
+  customers: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+  suppliers: '<rect x="4" y="2" width="16" height="20" rx="2"/><path d="M9 22v-4h6v4M8 6h.01M12 6h.01M16 6h.01M8 10h.01M12 10h.01M16 10h.01M8 14h.01M12 14h.01M16 14h.01"/>',
+  expenses: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+  reports: '<path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/>',
+  users: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  activity: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/>',
+  settings: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-14.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  plus: '<path d="M5 12h14M12 5v14"/>', minus: '<path d="M5 12h14"/>', x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  trend: '<path d="m22 7-8.5 8.5-5-5L2 17"/><path d="M16 7h6v6"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/>',
+  inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  basket: '<path d="m15 11-1 9M19 11l-4-7M2 11h20M3.5 11l1.6 7.4a2 2 0 0 0 2 1.6h9.8a2 2 0 0 0 2-1.6l1.7-7.4M4.5 15.5h15M5 11l4-7M9 11l1 9"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>', whatsapp: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+};
+const ic = (n, s = 18) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
 const RANK = {cashier: 1, manager: 2, admin: 3};
 const can = r => (RANK[ME.role] || 0) >= RANK[r];
 
@@ -43,12 +70,14 @@ const openWin = u => window.open(u, '_blank');
 function modal(title, body, onSave, opts = {}) {
   const ov = document.createElement('div');
   ov.className = 'ov';
-  ov.innerHTML = `<form class="modal ${opts.wide ? 'w' : ''}" novalidate><h3>${esc(title)}</h3>${body}<div class="err"></div>
+  ov.innerHTML = `<form class="modal ${opts.wide ? 'w' : ''}" novalidate><div class="mh"><h3>${esc(title)}</h3><button type="button" class="iconbtn" data-close aria-label="Close">${ic('x')}</button></div>
+    <div class="mb">${body}<div class="err"></div></div>
     <div class="acts">${opts.extra || ''}<button type="button" class="btn" data-x>${onSave ? 'Cancel' : 'Close'}</button>${onSave ? `<button class="btn p">${opts.label || 'Save'}</button>` : ''}</div></form>`;
   document.body.appendChild(ov);
   const form = ov.querySelector('form');
   const close = () => ov.remove();
   form.querySelector('[data-x]').onclick = close;
+  form.querySelector('[data-close]').onclick = close;
   ov.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
   form.onsubmit = async e => {
     e.preventDefault();
@@ -71,7 +100,16 @@ const fld = (name, label, val = '', type = 'text', extra = '', cls = '') =>
   `<div class="${cls}"><label>${label}</label><input name="${name}" type="${type}" value="${esc(val)}" ${extra}></div>`;
 const sel = (name, label, opts, val, cls = '') =>
   `<div class="${cls}">${label ? `<label>${label}</label>` : ''}<select name="${name}">${opts.map(o => { const [v, t] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(t)}</option>`; }).join('')}</select></div>`;
-const table = (cols, body, empty = 'Nothing here yet.') => `<table><tr>${cols.map(c => { const [t, cl] = Array.isArray(c) ? c : [c, '']; return `<th class="${cl}">${t}</th>`; }).join('')}</tr>${body}</table>` + (body ? '' : `<p class="mute">${empty}</p>`);
+const more = items => `<details class="more"><summary class="btn sm" aria-label="More actions" title="More actions">•••</summary><div class="pop">${items}</div></details>`;
+document.addEventListener('toggle', e => {  // position the menu (fixed, so table scroll areas don't clip it) and keep one open
+  const d = e.target; if (!d.matches || !d.matches('details.more') || !d.open) return;
+  document.querySelectorAll('details.more[open]').forEach(x => { if (x !== d) x.open = false; });
+  const r = d.querySelector('summary').getBoundingClientRect(), pop = d.querySelector('.pop');
+  pop.style.top = Math.min(r.bottom + 4, innerHeight - pop.offsetHeight - 8) + 'px'; pop.style.left = Math.max(8, r.right - pop.offsetWidth) + 'px';
+}, true);
+document.addEventListener('click', e => { document.querySelectorAll('details.more[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.pop button, .pop a')) d.open = false; }); });
+addEventListener('scroll', () => document.querySelectorAll('details.more[open]').forEach(d => d.open = false), true);
+const table = (cols, body, empty = 'Nothing here yet.') => `<table><tr>${cols.map(c => { const [t, cl] = Array.isArray(c) ? c : [c, '']; return `<th class="${cl}">${t}</th>`; }).join('')}</tr>${body}</table>` + (body ? '' : `<div class="empty">${ic('inbox', 30)}<p>${empty}</p></div>`);
 function tabs(el, list, active) {
   el.innerHTML = `<div class="tabs">${list.map(([k, t]) => `<button class="tab" data-t="${k}">${t}</button>`).join('')}</div><div class="tabbody"></div>`;
   const go = k => { el.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.t === k)); const t = list.find(x => x[0] === k); guard(() => t[2](el.querySelector('.tabbody')))(); };
@@ -136,9 +174,14 @@ async function start() {
   [ME, CFG] = await Promise.all([api('GET', '/api/me'), api('GET', '/api/settings')]);
   $('#login').style.display = 'none'; $('#app').style.display = 'flex';
   const vp = visiblePages().filter((p, i, a) => p.length > 1 || (a[i + 1] && a[i + 1].length > 1));
-  $('#nav').innerHTML = `<h1>🛒 ${esc(CFG.shop_name || 'Grocery ERP')}</h1>` + vp.map(p => p.length === 1 ? `<div class="sec">${p[0]}</div>` : `<a data-p="${p[0]}" href="#${p[0]}">${p[1]}</a>`).join('') +
-    `<div class="sp"></div><div class="who">${esc(ME.name || ME.user)} · ${esc(ME.role)}</div><a id="logout">Sign out</a>`;
+  const who = ME.name || ME.user;
+  const initials = who.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+  $('#nav').innerHTML = `<div class="brand"><div class="logo">${ic('basket', 20)}</div><div><b>${esc(CFG.shop_name || 'Grocery ERP')}</b><span>Grocery ERP</span></div></div>
+    <nav class="menu">${vp.map(p => p.length === 1 ? `<div class="sec">${p[0]}</div>` : `<a data-p="${p[0]}" href="#${p[0]}">${ic(p[0])}<span>${p[1]}</span></a>`).join('')}</nav>
+    <div class="me"><div class="av">${esc(initials)}</div><div><b>${esc(who)}</b><span>${esc(ME.role)}</span></div><button id="logout" title="Sign out" aria-label="Sign out">${ic('logout')}</button></div>`;
   $('#logout').onclick = async () => { await api('POST', '/api/logout'); showLogin(); };
+  $('#menuBtn').onclick = () => document.body.classList.toggle('nav-open');
+  $('#scrim').onclick = () => document.body.classList.remove('nav-open');
   route();
 }
 async function route() {
@@ -147,34 +190,80 @@ async function route() {
   const ok = visiblePages().filter(x => x.length > 1);
   const page = ok.find(x => x[0] === p) ? p : (can('manager') ? 'dashboard' : 'pos');
   document.querySelectorAll('nav a[data-p]').forEach(a => a.classList.toggle('on', a.dataset.p === page));
-  main.innerHTML = '<p class="mute">Loading…</p>';
-  try { await PAGE[page](); } catch (e) { if (e.message !== 'Please sign in' && e.message !== 'stale') main.innerHTML = `<p class="low">${esc(e.message)}</p>`; }
+  document.body.classList.remove('nav-open');
+  document.querySelectorAll('.ov').forEach(o => o.remove());
+  topbar(page);
+  main.innerHTML = '<div class="empty"><p>Loading…</p></div>';
+  try { await PAGE[page](); decorateHead(page); } catch (e) { if (e.message !== 'Please sign in' && e.message !== 'stale') main.innerHTML = `<p class="low">${esc(e.message)}</p>`; }
 }
 window.addEventListener('hashchange', route);
+const PAGE_INFO = {
+  dashboard: 'Your store at a glance', pos: 'Scan or tap items to bill', sales: 'Invoices, returns and credit notes',
+  register: 'Open the drawer in the morning, tally it at night', products: 'Your catalogue, prices and stock levels',
+  stock: 'Every stock movement, adjustments and physical counts', purchases: 'Supplier bills, purchase orders and returns',
+  customers: 'Udhaar, payments, ledgers and loyalty points', suppliers: 'What you owe, payments and ledgers',
+  expenses: 'Rent, salary, bills and other running costs', reports: 'Sales, profit, GST and stock reports',
+  users: 'Who can sign in and what they can do', activity: 'Who did what, and when', settings: 'Shop details, billing preferences and backups',
+};
+const theme = () => document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+function topbar(page) {
+  const sec = (() => { let s = ''; for (const p of PAGES) { if (p.length === 1) s = p[0]; else if (p[0] === page) return s; } return ''; })();
+  const title = (PAGES.find(p => p[0] === page) || [])[1] || '';
+  $('#crumbs').innerHTML = `<span>${esc(sec)}</span><span>/</span><b>${esc(title)}</b>`;
+  const d = new Date().toLocaleDateString('en-IN', {weekday: 'short', day: 'numeric', month: 'short'});
+  $('#tbRight').innerHTML = `<span class="datechip">${d}</span><button class="iconbtn" id="themeBtn" title="Toggle dark mode" aria-label="Toggle dark mode">${ic(theme() === 'dark' ? 'sun' : 'moon')}</button>` +
+    (page !== 'pos' ? `<a class="btn p" href="#pos">${ic('plus', 16)}<span class="lbl">New bill</span></a>` : '');
+  $('#themeBtn').onclick = () => { const t = theme() === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch (e) {} topbar(page); };
+}
+function decorateHead(page) {
+  const h = main.querySelector(':scope > h2:first-child');
+  if (!h) return;
+  const ph = document.createElement('div'); ph.className = 'ph';
+  ph.innerHTML = `<div><h1>${h.innerHTML}</h1><p>${esc(PAGE_INFO[page] || '')}</p></div>`;
+  const row = h.nextElementSibling;
+  h.replaceWith(ph);
+  if (row && row.classList.contains('row')) {
+    const acts = [...row.children].filter(el => el.matches('.btn.p') && /^\+/.test(el.textContent.trim()));
+    if (acts.length) { const box = document.createElement('div'); box.className = 'acts'; box.style.margin = 0; acts.forEach(el => { el.innerHTML = ic('plus', 16) + esc(el.textContent.trim().replace(/^\+\s*/, '')); box.appendChild(el); }); ph.appendChild(box); }
+  }
+}
 
 /* ---------- dashboard ---------- */
+const kpi = (label, value, sub, icon, tone = '', valCls = '') => `<div class="kpi ${tone}"><div class="top"><span class="l">${label}</span><span class="chip">${ic(icon)}</span></div><div class="v ${valCls}" title="${esc(value)}">${value}</div><div class="s">${sub}</div></div>`;
+const shortMoney = n => { n = Number(n || 0); const a = Math.abs(n), sg = n < 0 ? '−₹' : '₹'; return a >= 1e7 ? sg + (a / 1e7).toFixed(2) + ' Cr' : a >= 1e5 ? sg + (a / 1e5).toFixed(2) + ' L' : a >= 1e4 ? sg + (a / 1e3).toFixed(1) + 'k' : money(n); };
 async function pageDashboard() {
   const d = await api('GET', '/api/dashboard');
   const max = Math.max(1, ...d.last14.map(x => x.total));
-  const modes = d.today_modes.map(m => `<div class="tot"><span>${esc(m.mode.toUpperCase())}</span><span>${money(m.v)}</span></div>`).join('') +
-    (d.today_credit ? `<div class="tot"><span>CREDIT (udhaar)</span><span class="warn">${money(d.today_credit)}</span></div>` : '');
-  main.innerHTML = `<h2>Dashboard</h2>
-  ${d.register ? '' : `<div class="note">Cash register is not open today. <a href="#register">Open register</a></div>`}
-  <div class="grid g4">
-    <div class="card tile"><div class="l">Today's sales</div><div class="v">${money(d.today_sales.v)}</div><div class="s">${d.today_sales.n} invoices</div></div>
-    <div class="card tile"><div class="l">This month</div><div class="v">${money(d.month_sales.v)}</div><div class="s">${d.month_sales.n} invoices · returns ${money(d.month_returns)}</div></div>
-    <div class="card tile"><div class="l">Gross profit (month)</div><div class="v">${money(d.month_profit)}</div><div class="s">Expenses ${money(d.month_expenses)}</div></div>
-    <div class="card tile"><div class="l">Net profit (month)</div><div class="v ${d.month_net_profit < 0 ? 'low' : ''}">${money(d.month_net_profit)}</div><div class="s">after expenses</div></div>
-    <div class="card tile"><div class="l">Stock value (at cost)</div><div class="v">${money(d.stock_value)}</div><div class="s">${d.low_stock_count} ${d.low_stock_count === 1 ? 'item' : 'items'} low · ${d.open_pos} open POs</div></div>
-    <div class="card tile"><div class="l">Customers owe you</div><div class="v">${money(d.customer_dues)}</div><div class="s">You owe suppliers: ${money(d.supplier_dues)}</div></div>
-  </div><br>
-  <div class="grid g2">
-    <div class="card"><b>Last 14 days</b><div class="bar">${d.last14.map(x => `<div title="${x.date}: ${money(x.total)}"><i style="height:${Math.round(x.total / max * 100)}%"></i>${x.date.slice(8)}</div>`).join('')}</div></div>
-    <div class="card"><b>Today's collection</b><div style="margin-top:8px">${modes || '<p class="mute">No sales yet today</p>'}</div></div>
-    <div class="card"><b>Top products this month</b><table>${d.top_products.map(p => `<tr><td>${esc(p.name)}</td><td class="r mute">${qtyf(p.qty)}</td><td class="r">${money(p.amount)}</td></tr>`).join('') || '<tr><td class="mute">No sales yet</td></tr>'}</table></div>
-    <div class="card"><b>Low stock</b> ${d.low_stock.length ? '<button class="btn sm" style="float:right" id="dpo">Create purchase order</button>' : ''}<table>${d.low_stock.map(p => `<tr><td>${esc(p.name)}</td><td class="r low">${qtyf(p.stock)} ${esc(p.unit)}</td><td class="r mute">min ${qtyf(p.reorder)}</td></tr>`).join('') || '<tr><td class="mute">All good</td></tr>'}</table></div>
-    <div class="card"><b>Expiring within 30 days</b><table>${d.expiring.map(p => `<tr><td>${esc(p.name)}</td><td class="r warn">${esc(p.expiry)}</td><td class="r mute">${qtyf(p.stock)}</td></tr>`).join('') || '<tr><td class="mute">Nothing expiring soon</td></tr>'}</table></div>
-    <div class="card"><b>Top udhaar (customer dues)</b><table>${d.top_debtors.map(c => `<tr><td>${esc(c.name)}</td><td class="r warn">${money(c.balance)}</td><td class="r">${c.phone ? `<a class="btn sm" target="_blank" href="${waLink(c.phone, `Namaste ${c.name}, ${CFG.shop_name} par aapka ${money(c.balance)} baaki hai. Kripya jald bhugtan karein. Dhanyavaad!`)}">WhatsApp</a>` : ''}</td></tr>`).join('') || '<tr><td class="mute">No dues</td></tr>'}</table></div>
+  const total14 = d.last14.reduce((a, x) => a + x.total, 0);
+  const today = todayStr();
+  const hr = new Date().getHours(), greet = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening';
+  const modes = [...d.today_modes.map(m => [m.mode.toUpperCase(), m.v]), ...(d.today_credit ? [['UDHAAR', d.today_credit]] : [])];
+  const modeTot = modes.reduce((a, m) => a + m[1], 0) || 1;
+  const topMax = Math.max(1, ...d.top_products.map(p => p.amount));
+  const empty = (t, i = 'inbox') => `<div class="empty" style="padding:22px 8px">${ic(i, 26)}<p>${t}</p></div>`;
+  main.innerHTML = `<h2>${greet}, ${esc((ME.name || ME.user).split(' ')[0])}</h2>
+  ${d.register ? '' : `<div class="note">${ic('alert')}<span>Cash register isn't open yet. Open it with today's starting cash to track the drawer.</span><a href="#register">Open register →</a></div>`}
+  <div class="kpis">
+    ${kpi("Today's sales", money(d.today_sales.v), `${d.today_sales.n} bill${d.today_sales.n === 1 ? '' : 's'} today`, 'sales', 'hero')}
+    ${kpi('This month', shortMoney(d.month_sales.v), `${d.month_sales.n} bills · returns ${shortMoney(d.month_returns)}`, 'calendar', 't-blue')}
+    ${kpi('Net profit (month)', shortMoney(d.month_net_profit), `Gross ${shortMoney(d.month_profit)} − expenses ${shortMoney(d.month_expenses)}`, 'trend', d.month_net_profit < 0 ? 't-red' : '', d.month_net_profit < 0 ? 'low' : '')}
+    ${kpi('Udhaar to collect', shortMoney(d.customer_dues), `You owe suppliers ${shortMoney(d.supplier_dues)}`, 'customers', 't-amber')}
+    ${kpi('Stock value', shortMoney(d.stock_value), `${d.low_stock_count} low · ${d.open_pos} open PO${d.open_pos === 1 ? '' : 's'}`, 'products', 't-violet')}
+  </div>
+  <div class="dgrid">
+    <div class="card s8"><div class="ch"><span>Sales · last 14 days</span><span class="sub">${money(total14)} total</span></div>
+      <div class="chart">${d.last14.map(x => `<div class="col ${x.date === today ? 'today' : ''}"><span class="tip">${new Date(x.date + 'T00:00').toLocaleDateString('en-IN', {day: 'numeric', month: 'short'})} · ${money(x.total)}</span><i style="height:${Math.max(1.5, x.total / max * 100)}%"></i></div>`).join('')}</div>
+      <div class="chart-x">${d.last14.map(x => `<span class="${x.date === today ? 'on' : ''}">${+x.date.slice(8)}</span>`).join('')}</div></div>
+    <div class="card s4"><div class="ch"><span>Today's collection</span><span class="sub">${money(modes.reduce((a, m) => a + m[1], 0))}</span></div>
+      ${modes.length ? modes.map(([k, v]) => `<div class="tot"><span>${k}</span><span class="${k === 'UDHAAR' ? 'warn' : ''}">${money(v)}</span></div><div class="meter"><i style="width:${(v / modeTot * 100).toFixed(1)}%;${k === 'UDHAAR' ? 'background:var(--amber)' : ''}"></i></div>`).join('') : empty('No sales yet today', 'clock')}</div>
+    <div class="card s4"><div class="ch"><span>Top products</span><span class="sub">this month</span></div><div class="list">
+      ${d.top_products.map((p, i) => `<div class="li"><span class="rank">${i + 1}</span><span class="grow">${esc(p.name)}<div class="meter" style="margin:5px 0 0;height:4px"><i style="width:${(p.amount / topMax * 100).toFixed(1)}%"></i></div></span><span class="r"><b>${shortMoney(p.amount)}</b><br><span class="sm mute">${qtyf(p.qty)} sold</span></span></div>`).join('') || empty('No sales this month')}</div></div>
+    <div class="card s4"><div class="ch"><span>Low stock</span>${d.low_stock.length ? '<button class="btn sm" id="dpo">Create PO</button>' : ''}</div><div class="list">
+      ${d.low_stock.map(p => `<div class="li"><span class="grow">${esc(p.name)}</span><span class="pill ${p.stock <= 0 ? 'x' : 'o'}">${qtyf(p.stock)} ${esc(p.unit)}</span><span class="sm mute nw">min ${qtyf(p.reorder)}</span></div>`).join('') || empty('All items are well stocked')}</div></div>
+    <div class="card s4"><div class="ch"><span>Expiring soon</span><span class="sub">30 days</span></div><div class="list">
+      ${d.expiring.map(p => { const dl = Math.round((new Date(p.expiry) - new Date(today)) / 864e5); return `<div class="li"><span class="grow">${esc(p.name)}</span><span class="pill ${dl <= 7 ? 'x' : 'o'}">${dl < 0 ? 'expired' : dl === 0 ? 'today' : dl + ' days'}</span><span class="sm mute nw">${qtyf(p.stock)} left</span></div>`; }).join('') || empty('Nothing expiring soon')}</div></div>
+    <div class="card s12"><div class="ch"><span>Top udhaar</span><a class="sub" href="#customers">All customers →</a></div><div class="list">
+      ${d.top_debtors.map(c => `<div class="li"><span class="grow"><b>${esc(c.name)}</b> <span class="mute sm">${esc(c.phone || '')}</span></span><span class="warn">${money(c.balance)}</span>${c.phone ? `<a class="btn sm" target="_blank" href="${waLink(c.phone, `Namaste ${c.name}, ${CFG.shop_name} par aapka ${money(c.balance)} baaki hai. Kripya jald bhugtan karein. Dhanyavaad!`)}">${ic('whatsapp', 14)} Remind</a>` : ''}</div>`).join('') || empty('No pending udhaar')}</div></div>
   </div>`;
   if ($('#dpo')) $('#dpo').onclick = guard(() => poForm(true));
 }
@@ -207,8 +296,8 @@ function renderProducts() {
   $('#plist').innerHTML = table([`<input type="checkbox" id="pall">`, 'Name', 'SKU', 'Category', ['Stock', 'r'], ['Cost', 'r'], ['Price', 'r'], ['MRP', 'r'], ['Margin', 'r'], ['GST', 'r'], 'HSN', 'Expiry', ''],
     list.map(p => { const ex = p.price ? p.price / (1 + p.gst / 100) : 0; const mg = ex ? ((ex - p.cost) / ex * 100) : 0;
       return `<tr><td><input type="checkbox" class="psel" value="${p.id}"></td><td>${esc(p.name)}${p.brand ? `<br><span class="mute sm">${esc(p.brand)}</span>` : ''}</td><td class="mute">${esc(p.sku)}${p.barcode ? `<br><span class="sm">${esc(p.barcode)}</span>` : ''}</td><td>${esc(p.category)}</td>
-    <td class="r ${p.stock <= p.reorder ? 'low' : ''}">${qtyf(p.stock)} ${esc(p.unit)}</td><td class="r">${money(p.cost)}</td><td class="r">${money(p.price)}</td><td class="r mute">${money(p.mrp)}</td><td class="r ${mg < 5 ? 'warn' : ''}">${mg.toFixed(1)}%</td><td class="r">${qtyf(p.gst)}%</td><td class="mute">${esc(p.hsn)}</td><td>${esc(p.expiry)}</td>
-    <td class="r nw"><button class="btn sm" onclick="productForm(${p.id})">Edit</button> <button class="btn sm" onclick="adjustForm(${p.id})">Adjust</button> <button class="btn sm" onclick="productHistory(${p.id})">History</button> <button class="btn sm d" onclick="delProduct(${p.id})">Delete</button></td></tr>`; }).join(''), 'No products found.');
+    <td class="r nw ${p.stock <= p.reorder ? 'low' : ''}">${qtyf(p.stock)} ${esc(p.unit)}</td><td class="r">${money(p.cost)}</td><td class="r">${money(p.price)}</td><td class="r mute">${money(p.mrp)}</td><td class="r ${mg < 5 ? 'warn' : ''}">${mg.toFixed(1)}%</td><td class="r">${qtyf(p.gst)}%</td><td class="mute">${esc(p.hsn)}</td><td>${esc(p.expiry)}</td>
+    <td class="r nw"><button class="btn sm" onclick="productForm(${p.id})">Edit</button> ${more(`<button onclick="adjustForm(${p.id})">Adjust stock</button><button onclick="productHistory(${p.id})">Stock history</button><button class="d" onclick="delProduct(${p.id})">Delete product</button>`)}</td></tr>`; }).join(''), 'No products found.');
   $('#pall').onchange = e => $('#plist').querySelectorAll('.psel').forEach(c => c.checked = e.target.checked);
 }
 window.productForm = async id => {
@@ -405,8 +494,7 @@ const loadSales = guard(async () => {
   $('#ssum').textContent = `${ok.length} invoices · ${money(ok.reduce((a, s) => a + s.total, 0))} total · ${money(ok.reduce((a, s) => a + s.returned, 0))} returned`;
   $('#slist').innerHTML = table(['Invoice', 'Date', 'Customer', 'Cashier', 'Mode', ['Total', 'r'], ['Due', 'r'], 'Status', ''],
     list.map(s => `<tr><td>${esc(s.invoice_no)}</td><td>${esc(s.date)}</td><td>${esc(s.customer || 'Walk-in')}</td><td class="mute">${esc(s.cashier || '')}</td><td>${esc(s.payment_mode)}</td><td class="r">${money(s.total)}${s.returned ? `<br><span class="sm low">−${money(s.returned)} returned</span>` : ''}</td><td class="r ${s.total - s.paid > 0.005 && s.status === 'completed' ? 'warn' : ''}">${s.status === 'completed' ? money(s.total - s.paid) : '-'}</td>
-    <td><span class="pill ${s.status === 'cancelled' ? 'x' : ''}">${s.status}</span></td><td class="r nw"><button class="btn sm" onclick="openWin('/invoice/${s.id}')">View</button> <button class="btn sm" onclick="openWin('/invoice/${s.id}?print=1')">Print</button>
-    ${s.status === 'completed' && can('manager') ? `<button class="btn sm" onclick="returnForm(${s.id})">Return</button> ${s.returned ? '' : `<button class="btn sm d" onclick="cancelSale(${s.id})">Cancel</button>`}` : ''}</td></tr>`).join(''), 'No invoices for this selection.');
+    <td><span class="pill ${s.status === 'cancelled' ? 'x' : ''}">${s.status}</span></td><td class="r nw"><button class="btn sm" onclick="openWin('/invoice/${s.id}')">View</button> ${more(`<button onclick="openWin('/invoice/${s.id}?print=1')">Print invoice</button>${s.status === 'completed' && can('manager') ? `<button onclick="returnForm(${s.id})">Return items</button>${s.returned ? '' : `<button class="d" onclick="cancelSale(${s.id})">Cancel invoice</button>`}` : ''}`)}</td></tr>`).join(''), 'No invoices for this selection.');
 });
 window.cancelSale = guard(async id => { if (!confirm('Cancel this invoice? Stock will be restored and any credit reversed.')) return; await api('POST', `/api/sales/${id}/cancel`); toast('Invoice cancelled'); loadSales(); });
 window.returnForm = guard(async id => {
@@ -443,7 +531,7 @@ function partyPage(kind, label, payLabel) {
       $('#csum').textContent = `${shown.length} ${label.toLowerCase()}s · total ${cust ? 'receivable' : 'payable'} ${money(shown.reduce((a, c) => a + Math.max(0, c.balance), 0))}`;
       $('#clist').innerHTML = table(['Name', 'Phone', 'Address', 'GSTIN', ...(cust ? [['Credit limit', 'r'], ['Points', 'r']] : []), [cust ? 'Owes you' : 'You owe', 'r'], ''],
         shown.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td>${esc(c.address)}</td><td class="mute">${esc(c.gstin)}</td>${cust ? `<td class="r mute">${c.credit_limit ? money(c.credit_limit) : '-'}</td><td class="r">${qtyf(c.points)}</td>` : ''}<td class="r ${c.balance > 0.005 ? 'warn' : c.balance < -0.005 ? 'ok' : ''}">${money(c.balance)}</td>
-        <td class="r nw">${c.balance > 0.005 ? `<button class="btn sm p" data-pay="${c.id}">${payLabel}</button> ` : ''}${c.balance > 0.005 && c.phone && cust ? `<a class="btn sm" target="_blank" href="${waLink(c.phone, `Namaste ${c.name}, ${CFG.shop_name} par aapka ${money(c.balance)} baaki hai. Kripya jald bhugtan karein. Dhanyavaad!`)}">Remind</a> ` : ''}<button class="btn sm" data-st="${c.id}">Ledger</button> ${cust ? `<button class="btn sm" data-bills="${c.id}">Bills</button> ` : ''}${mgr ? `<button class="btn sm" data-edit="${c.id}">Edit</button> <button class="btn sm d" data-del="${c.id}">Delete</button>` : ''}</td></tr>`).join(''), `No ${label.toLowerCase()}s found.`);
+        <td class="r nw">${c.balance > 0.005 ? `<button class="btn sm p" data-pay="${c.id}">${payLabel}</button> ` : ''}<button class="btn sm" data-st="${c.id}">Ledger</button> ${more(`${c.balance > 0.005 && c.phone && cust ? `<a target="_blank" href="${waLink(c.phone, `Namaste ${c.name}, ${CFG.shop_name} par aapka ${money(c.balance)} baaki hai. Kripya jald bhugtan karein. Dhanyavaad!`)}">WhatsApp reminder</a>` : ''}${cust ? `<button data-bills="${c.id}">Bill history</button>` : ''}${mgr ? `<button data-edit="${c.id}">Edit details</button><button class="d" data-del="${c.id}">Delete</button>` : ''}`)}</td></tr>`).join(''), `No ${label.toLowerCase()}s found.`);
       const on = (attr, fn) => $('#clist').querySelectorAll(`[data-${attr}]`).forEach(b => b.onclick = () => fn(list.find(x => x.id == b.dataset[attr])));
       on('edit', form); on('st', c => statement(kind, c)); on('bills', c => customerBills(c));
       on('del', guard(async c => { if (confirm('Delete ' + c.name + '?')) { await api('DELETE', `/api/${kind}/${c.id}`); toast('Deleted'); load(); } }));
@@ -594,11 +682,12 @@ async function pagePOS() {
   [POS.products, POS.customers, CFG] = await Promise.all([api('GET', '/api/products'), api('GET', '/api/customers'), api('GET', '/api/settings')]);
   const holds = await api('GET', '/api/holds');
   const cats = [...new Set(POS.products.map(p => p.category).filter(Boolean))].sort();
-  main.innerHTML = `<div class="pos"><div><div class="row"><input class="grow" id="ps" placeholder="Search item or scan barcode / SKU, press Enter  (F2)" autocomplete="off">
-    <button class="btn" id="pholds">Held bills (${holds.length})</button></div>
+  main.innerHTML = `<div class="pos"><div><div class="row"><input class="grow" id="ps" placeholder="Search items or scan barcode / SKU  ·  F2" autocomplete="off">
+    <button class="btn" id="pholds">${ic('clock', 16)} Held bills (${holds.length})</button></div>
     <div class="chips"><button class="chip ${POS.cat ? '' : 'on'}" data-c="">All</button>${cats.map(c => `<button class="chip ${POS.cat === c ? 'on' : ''}" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div><div class="pgrid" id="pg"></div></div>
-  <div class="card cart"><b>Current bill</b>${POS.holdId ? ' <span class="pill o">resumed</span>' : ''}<div class="tw" style="max-height:34vh;overflow:auto"><table id="ct"></table></div>
-    <div style="margin-top:8px" class="form">
+  <div class="card cart" id="cartbox"><div class="chead">${ic('pos')}<span class="grow">Current bill</span>${POS.holdId ? '<span class="pill o">resumed</span>' : ''}<span class="badge" id="ccount">0</span></div>
+    <div class="cbody"><table id="ct"></table>
+    <div style="margin-top:12px" class="form">
       <div class="full"><label>Customer (F4)</label><div style="display:flex;gap:6px"><select name="pc">${[['', 'Walk-in customer'], ...POS.customers.map(c => [c.id, c.name + (c.phone ? ' · ' + c.phone : '')])].map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}</select><button type="button" class="btn" id="pcnew" title="New customer">+</button></div><div class="sm mute" id="pcinfo"></div></div>
       <div class="full"><label>Payment</label><div class="seg" id="pmodes">${[['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card'], ['split', 'Split'], ['credit', 'Udhaar']].map(([k, t]) => `<button type="button" data-m="${k}" class="${k === 'cash' ? 'on' : ''}">${t}</button>`).join('')}</div></div>
       ${fld('pd', 'Discount (₹ or %)', '', 'text', 'placeholder="0 or 5%"')}<div id="ptsbox" style="display:none">${fld('pr', 'Redeem points', '', 'number', 'step="1" min="0"')}</div>
@@ -606,8 +695,10 @@ async function pagePOS() {
       <div id="paidbox" style="display:none">${fld('pp', 'Paid now ₹', 0, 'number', 'step="0.01" min="0"')}</div>
       <div id="splitbox" style="display:none" class="full"><div class="form f3">${fld('sc', 'Cash', '', 'number', 'step="0.01" min="0"')}${fld('su', 'UPI', '', 'number', 'step="0.01" min="0"')}${fld('sk', 'Card', '', 'number', 'step="0.01" min="0"')}</div></div>
     </div>
-    <div id="ptot" style="margin-top:8px"></div>
-    <div class="acts"><button class="btn" id="pclear">Clear</button><button class="btn" id="phold">Hold (F8)</button><button class="btn p" id="pco" style="flex:1;font-size:16px;padding:10px">Checkout (F9)</button></div><div class="err" id="perr"></div></div></div>`;
+    </div>
+    <div class="cfoot"><div id="ptot"></div>
+    <div class="acts" style="margin-top:12px"><button class="btn" id="pclear" title="Clear bill">${ic('x', 16)}</button><button class="btn" id="phold" title="Hold bill (F8)">Hold</button><button class="btn p" id="pco">Checkout <kbd>F9</kbd></button></div><div class="err" id="perr"></div></div></div></div></div>
+  <button id="cartbar" class="hide"></button>`;
   const search = $('#ps');
   search.oninput = posGrid;
   search.onkeydown = e => {
@@ -633,12 +724,16 @@ async function pagePOS() {
     N('pc').insertAdjacentHTML('beforeend', `<option value="${c.id}">${esc(c.name + (c.phone ? ' · ' + c.phone : ''))}</option>`); N('pc').value = c.id; posRender(); toast('Customer added');
   });
   if (POS.restore) { const d = POS.restore; POS.restore = null; N('pc').value = d.customer_id || ''; N('pd').value = d.discount || ''; }
-  posGrid(); posRender(); search.focus();
+  $('#cartbar').onclick = () => $('#cartbox').scrollIntoView({behavior: 'smooth', block: 'start'});
+  posGrid(); posRender(); if (matchMedia('(min-width: 961px)').matches) search.focus();
 }
+const hue = s => { let h = 0; for (const c of String(s || '')) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
 const posFilter = q => POS.products.filter(p => (!POS.cat || p.category === POS.cat) && (!q || (p.name + ' ' + p.sku + ' ' + (p.barcode || '') + ' ' + p.category + ' ' + (p.brand || '')).toLowerCase().includes(q)));
 function posGrid() {
   const list = posFilter($('#ps').value.trim().toLowerCase()).slice(0, 120);
-  $('#pg').innerHTML = list.map(p => `<button class="pcard ${p.stock <= 0 ? 'out' : ''}" data-id="${p.id}"><b>${esc(p.name)}</b><span>${money(p.price)} / ${esc(p.unit)}${p.mrp > p.price ? ` <s>${money(p.mrp)}</s>` : ''}</span><br><span class="${p.stock <= p.reorder ? 'low' : ''}">${qtyf(p.stock)} in stock</span></button>`).join('') || '<p class="mute">No items</p>';
+  $('#pg').innerHTML = list.map(p => `<button class="pcard ${p.stock <= 0 ? 'out' : ''}" data-id="${p.id}"><span class="pav" style="--h:${hue(p.category)}">${esc((p.name[0] || '?').toUpperCase())}</span>
+    <span class="st ${p.stock <= 0 ? 'no' : p.stock <= p.reorder ? 'lo' : ''}">${p.stock <= 0 ? 'Out' : qtyf(p.stock) + ' ' + esc(p.unit)}</span><b>${esc(p.name)}</b>
+    <span class="pr"><strong>${money(p.price)}</strong>${p.mrp > p.price ? `<s>${money(p.mrp)}</s>` : ''}<span class="u">/ ${esc(p.unit)}</span></span></button>`).join('') || `<div class="empty" style="grid-column:1/-1">${ic('inbox', 30)}<p>No items match your search</p></div>`;
   $('#pg').querySelectorAll('.pcard').forEach(b => b.onclick = () => posAdd(+b.dataset.id));
 }
 function posAdd(id) {
@@ -667,9 +762,11 @@ function posTotals() {
   return {sub, disc, pts, pv, net, total, round: r2(total - net), savings};
 }
 function posRender() {
-  $('#ct').innerHTML = '<tr><th>Item</th><th style="width:78px">Qty</th><th class="r">Amt</th><th></th></tr>' + POS.cart.map((l, i) =>
-    `<tr><td>${esc(l.name)}<br><span class="mute sm">${money(l.price)}/${esc(l.unit)}</span></td><td><input type="number" step="any" min="0" value="${l.qty}" data-i="${i}" class="qin"></td><td class="r">${money(l.qty * l.price)}</td><td><button class="btn sm d" data-rm="${i}">✕</button></td></tr>`).join('') +
-    (POS.cart.length ? '' : '<tr><td colspan="4" class="mute">Cart is empty — scan or tap items</td></tr>');
+  $('#ct').innerHTML = POS.cart.map((l, i) =>
+    `<tr><td><div class="iname">${esc(l.name)}</div><span class="mute sm">${money(l.price)} / ${esc(l.unit)}</span></td><td class="nw"><span class="step"><button type="button" data-dec="${i}" aria-label="Less">${ic('minus', 14)}</button><input type="number" step="any" min="0" value="${l.qty}" data-i="${i}" class="qin" aria-label="Quantity"><button type="button" data-inc="${i}" aria-label="More">${ic('plus', 14)}</button></span></td><td class="r"><b>${money(l.qty * l.price)}</b></td><td style="width:28px"><button class="rm" data-rm="${i}" aria-label="Remove">${ic('x', 16)}</button></td></tr>`).join('') +
+    (POS.cart.length ? '' : `<tr><td colspan="4"><div class="empty">${ic('pos', 30)}<p>Cart is empty<br><span class="sm">Scan a barcode or tap an item to start</span></p></div></td></tr>`);
+  $('#ct').querySelectorAll('[data-inc]').forEach(b => b.onclick = () => { const l = POS.cart[+b.dataset.inc]; if (l.qty + 1 > l.stock + 1e-9) return toast(`Only ${qtyf(l.stock)} ${l.unit} in stock`, true); l.qty = +(l.qty + 1).toFixed(3); posRender(); });
+  $('#ct').querySelectorAll('[data-dec]').forEach(b => b.onclick = () => { const i = +b.dataset.dec, l = POS.cart[i]; l.qty = +(l.qty - 1).toFixed(3); if (l.qty <= 0) POS.cart.splice(i, 1); posRender(); });
   $('#ct').querySelectorAll('.qin').forEach(inp => {
     inp.onchange = () => { const l = POS.cart[+inp.dataset.i]; let q = +inp.value; if (!(q > 0)) { POS.cart.splice(+inp.dataset.i, 1); } else { if (q > l.stock) { toast(`Only ${qtyf(l.stock)} ${l.unit} in stock`, true); q = l.stock; } l.qty = q; } posRender(); };
   });
@@ -693,6 +790,11 @@ function posRender() {
     (t.round ? `<div class="tot"><span>Round off</span><span>${t.round > 0 ? '+' : ''}${t.round.toFixed(2)}</span></div>` : '') +
     `<div class="tot b"><span>Total</span><span>${money(t.total)}</span></div>${extra}` + (due > 0.005 && mode !== 'cash' ? `<div class="tot"><span>Goes on udhaar</span><span class="warn">${money(due)}</span></div>` : '') +
     `<div class="mute sm">Prices include GST${t.savings > 0.005 ? ` · customer saves ${money(t.savings)}` : ''}${earn ? ` · earns ${earn} pts` : ''}</div>`;
+  const nItems = POS.cart.length;
+  $('#ccount').textContent = nItems;
+  $('#pco').innerHTML = nItems ? `Charge ${money(t.total)} <kbd>F9</kbd>` : 'Checkout <kbd>F9</kbd>';
+  $('#cartbar').classList.toggle('hide', !nItems);
+  $('#cartbar').innerHTML = `<span>${ic('pos', 18)} ${nItems} item${nItems === 1 ? '' : 's'}</span><span>${money(t.total)} →</span>`;
 }
 const posCheckout = guard(async () => {
   if (!POS.cart.length) return toast('Cart is empty', true);
@@ -706,8 +808,8 @@ const posCheckout = guard(async () => {
     POS.cart = []; POS.holdId = null;
     const link = location.origin + '/invoice/' + r.id;
     const msg = `${CFG.shop_name}\nBill ${r.invoice_no}: ${money(r.total)}${r.due > 0 ? `\nBalance due: ${money(r.due)}` : ''}${r.points_earned ? `\nPoints earned: ${r.points_earned}` : ''}\nThank you! Visit again.`;
-    modal('Sale complete · ' + r.invoice_no, `<p style="font-size:26px;margin:6px 0"><b>${money(r.total)}</b></p>${tend != null && tend >= 0 ? `<p style="font-size:18px">Return change: <b>${money(tend)}</b></p>` : ''}${r.due > 0 ? `<p class="warn">On udhaar: ${money(r.due)}</p>` : ''}
-      <div class="row"><button type="button" class="btn p" onclick="openWin('/invoice/${r.id}?print=1')">Print invoice</button><button type="button" class="btn" onclick="openWin('/invoice/${r.id}')">View</button>
+    modal('Sale complete · ' + r.invoice_no, `<p class="mute" style="margin:0">Bill total</p><p style="font-size:32px;margin:2px 0 8px;letter-spacing:-.02em"><b>${money(r.total)}</b></p>${tend != null && tend >= 0 ? `<p style="font-size:18px">Return change: <b>${money(tend)}</b></p>` : ''}${r.due > 0 ? `<p class="warn">On udhaar: ${money(r.due)}</p>` : ''}
+      <div class="row" style="margin:14px 0 0"><button type="button" class="btn p" onclick="openWin('/invoice/${r.id}?print=1')">Print invoice</button><button type="button" class="btn" onclick="openWin('/invoice/${r.id}')">View</button>
       ${r.customer_phone ? `<a class="btn" target="_blank" href="${waLink(r.customer_phone, msg)}">Send on WhatsApp</a>` : ''}</div>`, null, {label: 'New bill'});
     pagePOS();
   } finally { btn.disabled = false; }

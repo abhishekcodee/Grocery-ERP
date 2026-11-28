@@ -3,7 +3,7 @@ services:
   - type: web
     name: grocery-erp-api
     runtime: python
-    plan: free               # demo: the database resets on every restart/deploy and the service sleeps when idle
+    plan: free               # demo only: all shops are deleted on every restart/deploy
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn app:app --workers 1 --threads 4 --bind 0.0.0.0:$PORT
     healthCheckPath: /api/health
@@ -12,9 +12,10 @@ services:
         value: 3.12.3
       - key: SECRET_KEY
         generateValue: true
-    # To keep data permanently: set plan: starter and uncomment the disk + ERP_DB below.
-    #  - key: ERP_DB
-    #    value: /var/data/grocery.db
+    # REQUIRED for real shops (free plan wipes all shop databases on every restart/deploy):
+    # set plan: starter and uncomment the disk + DATA_DIR below.
+    #  - key: DATA_DIR
+    #    value: /var/data
     # disk:
     #   name: erp-data
     #   mountPath: /var/data

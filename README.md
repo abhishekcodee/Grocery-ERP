@@ -1,12 +1,26 @@
 # Grocery ERP
 
-Flask + SQLite. No build step.
+Multi-shop (multi-tenant) grocery ERP. Flask + SQLite, no build step.
 
     pip install -r requirements.txt
     python app.py          # http://localhost:5000   (PORT=8080 python app.py to change)
 
-Login: **admin / admin123** (change in Settings). Data lives in `grocery.db` (sample products are seeded on first run; delete the file to reset).
-Existing databases are upgraded automatically on start-up (new columns/tables are added, old balances become opening ledger entries).
+## Shops and the platform admin
+
+* **Every shop has its own SQLite database file** (`DATA_DIR/shops/<code>-<random>.db`). Shops never share or merge data.
+  A small master database (`DATA_DIR/master.db`) only lists the shops and the platform admins.
+* **Platform admin** signs in with *Platform admin sign in* on the login page (no shop code). Default account:
+  `amanupadhyay2030@gmail.com`; only a hash of its password is stored in the code. Change it under *My account* after the first sign-in,
+  or set `SUPERADMIN_USERNAME` / `SUPERADMIN_PASSWORD` env vars before the first start.
+* The platform admin **creates shops** (shop code + the shop's admin login), **pauses / activates** them, sets an **access-till date**
+  (expired or paused shops cannot sign in and are signed out), **resets passwords**, **downloads a backup** of one shop's database,
+  and **deletes** shops (the database file is kept on disk). Everything is recorded in the platform activity log.
+  The platform admin cannot open a shop's data.
+* **Shop staff** sign in with *shop code + username + password*. A link like `https://your-site/?shop=CODE` pre-fills the code.
+* Upgrading from the single-shop version: an existing `grocery.db` (or `ERP_DB`) becomes the shop with code `main`.
+
+`DATA_DIR` defaults to `./data` (or the folder of `ERP_DB` if that is set). **It must be on persistent storage in production**
+(on Render: a disk, see below) - otherwise every restart deletes all shops.
 
 ## Modules
 
@@ -30,10 +44,9 @@ Architecture: a **Cloudflare Worker** (`src/worker.js`) serves the frontend (`st
 and `/print` to the **Flask backend**. The browser only ever talks to the Worker domain, so login cookies are first-party and no CORS is needed.
 
 ### 1. Backend → Render
-New → **Blueprint** → pick this repo. `render.yaml` creates `grocery-erp-api` (gunicorn, `SECRET_KEY` generated,
-1 GB persistent disk at `/var/data` for the SQLite database, health check `/api/health`).
-The disk needs a paid instance (Starter); on the free plan the database is wiped on every restart/deploy.
-Note the service URL, e.g. `https://grocery-erp-api.onrender.com`.
+New → **Blueprint** → pick this repo. `render.yaml` creates `grocery-erp-api` (gunicorn, `SECRET_KEY` generated, health check `/api/health`).
+**For real shops use a paid instance with a disk:** set `plan: starter`, uncomment the `disk` block and the `DATA_DIR=/var/data` variable.
+On the free plan the filesystem is wiped on every restart/deploy, which deletes every shop.
 
 Other hosts: the `Dockerfile` runs anywhere (Railway, Fly.io, a VPS). Mount a volume at `/data` and set `COOKIE_SECURE=1` behind HTTPS.
 

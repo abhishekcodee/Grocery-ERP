@@ -297,7 +297,9 @@ details.more .pop .d:hover{background:var(--red-50)}
 #login form .fg{margin-bottom:16px}
 #login form input{height:44px}
 #login form .btn{width:100%;height:46px;font-size:15px;font-weight:600;margin-top:6px}
-#login .hint{margin-top:22px;font-size:12.5px;color:var(--faint);text-align:center}
+#login .hint{margin-top:22px;font-size:12.5px;color:var(--faint);text-align:center;line-height:1.9}
+#login .hint a{color:var(--mute);font-weight:500}
+#login.plat #shopfg{display:none}
 
 /* ============ responsive ============ */
 @media(max-width:1180px){.pos{grid-template-columns:minmax(0,1fr) 360px}.s4,.s5{grid-column:span 6}.s7,.s8{grid-column:span 12}}
@@ -359,11 +361,12 @@ details.more .pop .d:hover{background:var(--red-50)}
     <form id="loginForm">
       <div class="mlogo"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 11-1 9M19 11l-4-7M2 11h20M3.5 11l1.6 7.4a2 2 0 0 0 2 1.6h9.8a2 2 0 0 0 2-1.6l1.7-7.4M4.5 15.5h15M5 11l4-7M9 11l1 9"/></svg></div>
       <h2>Welcome back</h2><p class="mute">Sign in to your store account</p>
-      <div class="fg"><label for="lu">Username</label><input id="lu" value="admin" autocomplete="username"></div>
+      <div class="fg" id="shopfg"><label for="ls">Shop code</label><input id="ls" autocomplete="organization" autocapitalize="none" spellcheck="false" placeholder="e.g. sharma-kirana"></div>
+      <div class="fg"><label for="lu" id="lul">Username</label><input id="lu" autocomplete="username" autocapitalize="none" spellcheck="false"></div>
       <div class="fg"><label for="lp">Password</label><input id="lp" type="password" autocomplete="current-password" placeholder="••••••••"></div>
       <div class="err" id="le"></div>
       <button class="btn p">Sign in</button>
-      <p class="hint">Trouble signing in? Ask your store admin to reset your password.</p>
+      <p class="hint">Trouble signing in? Ask your store admin to reset your password.<br><a href="#" id="platLink">Platform admin sign in</a></p>
     </form>
   </section>
 </div>

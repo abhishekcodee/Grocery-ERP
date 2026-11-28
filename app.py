@@ -1,5 +1,6 @@
-"""Grocery ERP - Flask + SQLite. Run: python app.py  ->  http://localhost:5000
-Default login: admin / admin123 (change it in Settings)."""
+"""Grocery ERP - multi-shop (multi-tenant) Flask + SQLite. Run: python app.py  ->  http://localhost:5000
+Every shop has its own SQLite database file; a separate master database lists the shops and the platform admins.
+Platform admin signs in without a shop code; shop users sign in with their shop code."""
 import json
 import math
 import os
@@ -15,7 +16,15 @@ from markupsafe import Markup
 from werkzeug.security import check_password_hash, generate_password_hash
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("ERP_DB", os.path.join(BASE, "grocery.db"))
+LEGACY_DB = os.environ.get("ERP_DB", os.path.join(BASE, "grocery.db"))  # single-shop database from earlier versions
+DATA_DIR = os.environ.get("DATA_DIR") or (os.path.dirname(os.environ["ERP_DB"]) if os.environ.get("ERP_DB") else os.path.join(BASE, "data"))
+SHOPS_DIR = os.path.join(DATA_DIR, "shops")
+MASTER_DB = os.path.join(DATA_DIR, "master.db")
+os.makedirs(SHOPS_DIR, exist_ok=True)
+# Platform admin created on first start. Override with SUPERADMIN_USERNAME / SUPERADMIN_PASSWORD env vars;
+# only a hash of the default password is kept in the code. Change it after the first sign-in.
+SUPERADMIN_USERNAME = os.environ.get("SUPERADMIN_USERNAME", "amanupadhyay2030@gmail.com").strip().lower()
+SUPERADMIN_DEFAULT_HASH = "pbkdf2:sha256:600000$1BxMTxM23idYw6m4$5bb3206ec0ced58a7fb8ce10c26b32fdbc4b55e9a26bb2162994ded81a49feb6"
 
 app = Flask(__name__, static_folder=os.path.join(BASE, "static"), static_url_path="/static")
 
@@ -23,7 +32,7 @@ app = Flask(__name__, static_folder=os.path.join(BASE, "static"), static_url_pat
 def _secret():
     if os.environ.get("SECRET_KEY"):
         return os.environ["SECRET_KEY"]
-    p = os.path.join(os.path.dirname(DB_PATH) or BASE, ".secret")  # kept next to the database so it survives redeploys
+    p = os.path.join(DATA_DIR, ".secret")  # kept next to the databases so it survives redeploys
     if not os.path.exists(p):
         with open(p, "w") as f:
             f.write(secrets.token_hex(32))
@@ -132,19 +141,56 @@ EXPENSE_CATEGORIES = ["Rent", "Electricity", "Salary", "Transport", "Packaging",
 
 
 # ---------------------------------------------------------------- db helpers
+_READY = set()  # shop databases already created/migrated by this process
+
+
+def _connect(path):
+    c = sqlite3.connect(path, timeout=30, isolation_level=None)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA foreign_keys=ON")
+    return c
+
+
 def db():
+    """Connection to the current shop's own database (never shared between shops)."""
     if "db" not in g:
-        g.db = sqlite3.connect(DB_PATH, timeout=30, isolation_level=None)
-        g.db.row_factory = sqlite3.Row
-        g.db.execute("PRAGMA foreign_keys=ON")
+        path = getattr(g, "dbpath", None)
+        if not path:
+            raise ApiError("No shop selected", 400)
+        if path not in _READY:
+            init_db(path)
+            _READY.add(path)
+        g.db = _connect(path)
     return g.db
+
+
+def mdb():
+    """Connection to the master database (shops + platform admins)."""
+    if "mdb" not in g:
+        g.mdb = _connect(MASTER_DB)
+    return g.mdb
+
+
+def mone(sql, args=()):
+    r = mdb().execute(sql, args).fetchone()
+    return dict(r) if r else None
+
+
+def mrows(sql, args=()):
+    return [dict(r) for r in mdb().execute(sql, args).fetchall()]
+
+
+def shop_path(shop):
+    f = shop["db_file"]
+    return f if os.path.isabs(f) else os.path.join(SHOPS_DIR, f)
 
 
 @app.teardown_appcontext
 def close_db(_):
-    d = g.pop("db", None)
-    if d is not None:
-        d.close()
+    for k in ("db", "mdb"):
+        d = g.pop(k, None)
+        if d is not None:
+            d.close()
 
 
 def rows(sql, args=()):
@@ -360,8 +406,9 @@ def party_post(ptype, pid, delta, kind, ref="", note=""):
 
 
 # ---------------------------------------------------------------- schema / migration / seed
-def init_db():
-    c = sqlite3.connect(DB_PATH, isolation_level=None)
+def init_db(path, admin=None, shop_name=None, sample=False):
+    """Create or upgrade one shop's database. admin=(username, password) for a brand-new shop."""
+    c = sqlite3.connect(path, isolation_level=None)
     c.executescript(SCHEMA)
     for table, cols in MIGRATE_COLS.items():
         have = {r[1] for r in c.execute("PRAGMA table_info(%s)" % table)}
@@ -371,8 +418,11 @@ def init_db():
     c.executescript(INDEXES)
     fresh = not c.execute("SELECT 1 FROM users").fetchone()
     if fresh:
+        un, pw = admin or ("admin", "admin123")
         c.execute("INSERT INTO users(username,password_hash,name,role) VALUES(?,?,?,?)",
-                  ("admin", generate_password_hash("admin123"), "Owner", "admin"))
+                  (un, generate_password_hash(pw), "Owner", "admin"))
+        if shop_name:
+            c.execute("INSERT OR REPLACE INTO settings VALUES('shop_name',?)", (shop_name,))
     for k, v in DEFAULT_SETTINGS.items():
         c.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (k, v))
     ts = now()
@@ -387,7 +437,7 @@ def init_db():
                      WHERE paid>0 AND id NOT IN (SELECT sale_id FROM sale_payments)""")
         c.execute("UPDATE purchases SET created_at=date||' 00:00:00' WHERE created_at='' OR created_at IS NULL")
         c.execute("INSERT OR REPLACE INTO settings VALUES('migrated_v2','1')")
-    if fresh:
+    if fresh and (sample or not admin):
         seed(c)
     if not c.execute("SELECT 1 FROM warehouses").fetchone():
         c.execute("INSERT INTO warehouses(name,code,is_default) VALUES('Main Store','MAIN',1)")
@@ -399,6 +449,34 @@ def init_db():
                      WHERE stock>0 AND id NOT IN (SELECT product_id FROM batches)""", (wid, ts))
         c.execute("UPDATE stock_log SET warehouse_id=? WHERE warehouse_id IS NULL", (wid,))
         c.execute("INSERT OR REPLACE INTO settings VALUES('migrated_v3','1')")
+    c.close()
+
+
+MASTER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS shops(id INTEGER PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, owner_name TEXT DEFAULT '',
+  phone TEXT DEFAULT '', email TEXT DEFAULT '', city TEXT DEFAULT '', db_file TEXT NOT NULL, status TEXT DEFAULT 'active',
+  expires_on TEXT DEFAULT '', notes TEXT DEFAULT '', created_at TEXT);
+CREATE TABLE IF NOT EXISTS super_admins(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, name TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS platform_audit(id INTEGER PRIMARY KEY, ts TEXT, user TEXT, action TEXT, detail TEXT DEFAULT '');
+"""
+
+
+def init_master():
+    c = sqlite3.connect(MASTER_DB, isolation_level=None)
+    c.executescript(MASTER_SCHEMA)
+    if not c.execute("SELECT 1 FROM super_admins").fetchone():
+        pw = os.environ.get("SUPERADMIN_PASSWORD")
+        c.execute("INSERT INTO super_admins(username,password_hash,name) VALUES(?,?,?)",
+                  (SUPERADMIN_USERNAME, generate_password_hash(pw) if pw else SUPERADMIN_DEFAULT_HASH, "Platform admin"))
+    # a single-shop database from an earlier version becomes the shop "main"
+    if not c.execute("SELECT 1 FROM shops").fetchone() and os.path.exists(LEGACY_DB):
+        try:
+            lc = sqlite3.connect(LEGACY_DB)
+            name = (lc.execute("SELECT value FROM settings WHERE key='shop_name'").fetchone() or ["My Grocery Store"])[0]
+            lc.close()
+            c.execute("INSERT INTO shops(slug,name,db_file,created_at) VALUES('main',?,?,?)", (name, os.path.abspath(LEGACY_DB), now()))
+        except sqlite3.Error:
+            pass
     c.close()
 
 
@@ -459,12 +537,46 @@ def _match(rules, method, path):
     return any((m == "*" or m == method) and re.search(p, path) for m, p in rules)
 
 
+def shop_block(shop):
+    """Why a shop may not be used right now, or None."""
+    if not shop or shop["status"] == "deleted":
+        return "Shop not found"
+    if shop["status"] != "active":
+        return "This shop's access is paused. Please contact the platform admin."
+    if shop["expires_on"] and shop["expires_on"] < today():
+        return "This shop's subscription expired on %s. Please contact the platform admin." % shop["expires_on"]
+    return None
+
+
+def _deny(p, msg, code):
+    if p.startswith("/api/"):
+        return jsonify(error=msg), code
+    return msg, code
+
+
 @app.before_request
 def guard():
     p = request.path
     protected = p.startswith("/api/") or p.startswith("/invoice/") or p.startswith("/print/")
     if not protected or p in PUBLIC:
         return
+    if session.get("super"):  # platform admin: only the platform console
+        sa = mone("SELECT id,username,name FROM super_admins WHERE id=?", (session.get("sa_id"),))
+        if not sa:
+            session.clear()
+            return _deny(p, "Login required", 401)
+        g.super = sa
+        if p.startswith("/api/platform/") or p in ("/api/me", "/api/logout"):
+            return
+        return _deny(p, "Platform admin cannot open a shop's data", 403)
+    if p.startswith("/api/platform/"):
+        return _deny(p, "Platform admin only", 403)
+    shop = mone("SELECT * FROM shops WHERE slug=?", (session.get("shop"),)) if session.get("shop") else None
+    why = shop_block(shop) if shop else "Login required"
+    if why:
+        session.clear()
+        return _deny(p, why, 401 if not shop else 403)
+    g.shop, g.dbpath = shop, shop_path(shop)
     u = one("SELECT id,username,name,role,active FROM users WHERE id=?", (session.get("uid"),)) if "uid" in session else None
     if not u or not u["active"]:
         session.clear()
@@ -486,18 +598,207 @@ def health():
     return jsonify(ok=True)
 
 
+def paudit(action, detail=""):
+    who = g.super["username"] if getattr(g, "super", None) else ""
+    mdb().execute("INSERT INTO platform_audit(ts,user,action,detail) VALUES(?,?,?,?)", (now(), who, action, str(detail)[:500]))
+
+
 @app.post("/api/login")
 def login():
     d = body()
-    u = one("SELECT * FROM users WHERE username=?", (str(d.get("username", "")).strip(),))
-    if not u or not u["active"] or not check_password_hash(u["password_hash"], str(d.get("password", ""))):
+    code = str(d.get("shop", "") or "").strip().lower()
+    username, password = str(d.get("username", "")).strip(), str(d.get("password", ""))
+    if not code:  # platform admin
+        sa = mone("SELECT * FROM super_admins WHERE username=?", (username.lower(),))
+        if not sa or not check_password_hash(sa["password_hash"], password):
+            raise ApiError("Wrong username or password (shop users: enter your shop code)", 401)
+        session.clear()
+        session.update(super=True, sa_id=sa["id"])
+        session.permanent = True
+        g.super = sa
+        paudit("Login")
+        return jsonify(platform=True, user=sa["username"], name=sa["name"])
+    shop = mone("SELECT * FROM shops WHERE slug=?", (code,))
+    why = shop_block(shop)
+    if why:
+        raise ApiError(why, 403 if shop and shop["status"] != "deleted" else 401)
+    g.shop, g.dbpath = shop, shop_path(shop)
+    u = one("SELECT * FROM users WHERE username=?", (username,))
+    if not u or not u["active"] or not check_password_hash(u["password_hash"], password):
         raise ApiError("Wrong username or password", 401)
     session.clear()
-    session["uid"] = u["id"]
+    session.update(uid=u["id"], shop=shop["slug"])
     session.permanent = True
     g.user = u
     audit("Login")
-    return jsonify(user=u["username"], role=u["role"], name=u["name"])
+    return jsonify(user=u["username"], role=u["role"], name=u["name"], shop=shop["slug"])
+
+
+# ---------------------------------------------------------------- platform admin: shops
+SLUG_RE = r"^[a-z0-9][a-z0-9-]{2,29}$"
+
+
+def _shop_stats(shop):
+    out = {"users": 0, "products": 0, "bills_month": 0, "sales_month": 0, "last_sale": "", "db_size_kb": 0}
+    path = shop_path(shop)
+    if not os.path.exists(path):
+        return out
+    out["db_size_kb"] = round(os.path.getsize(path) / 1024)
+    try:
+        c = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
+        m = today()[:7]
+        out["users"] = c.execute("SELECT COUNT(*) FROM users WHERE active=1").fetchone()[0]
+        out["products"] = c.execute("SELECT COUNT(*) FROM products WHERE active=1").fetchone()[0]
+        n, v = c.execute("SELECT COUNT(*), COALESCE(SUM(total),0) FROM sales WHERE status='completed' AND substr(date,1,7)=?", (m,)).fetchone()
+        out["bills_month"], out["sales_month"] = n, round(v, 2)
+        out["last_sale"] = (c.execute("SELECT MAX(date) FROM sales").fetchone() or [""])[0] or ""
+        c.close()
+    except sqlite3.Error:
+        pass
+    return out
+
+
+def _shop_or_404(i):
+    shop = mone("SELECT * FROM shops WHERE id=? AND status<>'deleted'", (i,))
+    if not shop:
+        raise ApiError("Shop not found", 404)
+    return shop
+
+
+@app.get("/api/platform/shops")
+def p_shops():
+    out = mrows("SELECT * FROM shops WHERE status<>'deleted' ORDER BY created_at DESC, id DESC")
+    for sh in out:
+        sh.update(_shop_stats(sh))
+        sh.pop("db_file", None)
+    return jsonify(out)
+
+
+def _shop_fields(d, partial=False):
+    f = {}
+    for k in ("name", "owner_name", "phone", "email", "city", "notes", "expires_on"):
+        if k in d or not partial:
+            f[k] = str(d.get(k) or "").strip()
+    if "name" in f and not f["name"]:
+        raise ApiError("Shop name is required")
+    if f.get("expires_on") and not re.match(r"^\d{4}-\d{2}-\d{2}$", f["expires_on"]):
+        raise ApiError("Expiry must be a date")
+    return f
+
+
+@app.post("/api/platform/shops")
+def p_shop_create():
+    d = body()
+    f = _shop_fields(d)
+    slug = str(d.get("slug") or "").strip().lower()
+    un, pw = str(d.get("admin_username") or "").strip(), str(d.get("admin_password") or "")
+    if not re.match(SLUG_RE, slug):
+        raise ApiError("Shop code: 3-30 lowercase letters, digits or -")
+    if mone("SELECT 1 FROM shops WHERE slug=?", (slug,)):
+        raise ApiError("Shop code already in use")
+    if not re.match(r"^[A-Za-z0-9_.@-]{3,60}$", un):
+        raise ApiError("Admin username: 3-60 letters, digits, . _ - @")
+    if len(pw) < 6:
+        raise ApiError("Admin password must be at least 6 characters")
+    fname = "%s-%s.db" % (slug, secrets.token_hex(4))
+    path = os.path.join(SHOPS_DIR, fname)
+    init_db(path, admin=(un, pw), shop_name=f["name"], sample=str(d.get("sample")) in ("1", "true", "True"))
+    _READY.add(path)
+    sid = mdb().execute("INSERT INTO shops(slug,name,owner_name,phone,email,city,notes,expires_on,db_file,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (slug, f["name"], f["owner_name"], f["phone"], f["email"], f["city"], f["notes"], f["expires_on"], fname, now())).lastrowid
+    paudit("Shop created", "%s (%s), admin %s" % (f["name"], slug, un))
+    return jsonify(id=sid, slug=slug, admin_username=un), 201
+
+
+@app.put("/api/platform/shops/<int:i>")
+def p_shop_update(i):
+    shop = _shop_or_404(i)
+    d = body()
+    f = _shop_fields(d, partial=True)
+    if "status" in d:
+        if d["status"] not in ("active", "suspended"):
+            raise ApiError("Invalid status")
+        f["status"] = d["status"]
+    if f:
+        mdb().execute("UPDATE shops SET %s WHERE id=?" % ",".join(k + "=?" for k in f), list(f.values()) + [i])
+    paudit("Shop updated", "%s: %s" % (shop["slug"], ", ".join("%s=%s" % kv for kv in f.items() if kv[0] != "notes")))
+    return jsonify(mone("SELECT * FROM shops WHERE id=?", (i,)))
+
+
+@app.post("/api/platform/shops/<int:i>/reset-password")
+def p_shop_reset(i):
+    shop = _shop_or_404(i)
+    d = body()
+    pw = str(d.get("password") or "")
+    if len(pw) < 6:
+        raise ApiError("Password must be at least 6 characters")
+    c = _connect(shop_path(shop))
+    try:
+        un = str(d.get("username") or "").strip()
+        u = c.execute("SELECT * FROM users WHERE username=?", (un,)).fetchone() if un else \
+            c.execute("SELECT * FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1").fetchone()
+        if not u:
+            raise ApiError("User not found in this shop")
+        c.execute("UPDATE users SET password_hash=?, active=1 WHERE id=?", (generate_password_hash(pw), u["id"]))
+        c.execute("INSERT INTO audit(ts,user,action,detail) VALUES(?,?,?,?)", (now(), "platform", "Password reset by platform admin", u["username"]))
+    finally:
+        c.close()
+    paudit("Shop password reset", "%s / %s" % (shop["slug"], u["username"]))
+    return jsonify(username=u["username"])
+
+
+@app.get("/api/platform/shops/<int:i>/users")
+def p_shop_users(i):
+    shop = _shop_or_404(i)
+    c = _connect(shop_path(shop))
+    try:
+        return jsonify([dict(r) for r in c.execute("SELECT id,username,name,role,active FROM users ORDER BY id")])
+    finally:
+        c.close()
+
+
+@app.get("/api/platform/shops/<int:i>/backup")
+def p_shop_backup(i):
+    shop = _shop_or_404(i)
+    fd, path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    src, dst = sqlite3.connect(shop_path(shop)), sqlite3.connect(path)
+    src.backup(dst)
+    src.close()
+    dst.close()
+    paudit("Shop backup downloaded", shop["slug"])
+    resp = send_file(path, as_attachment=True, download_name="%s-backup-%s.db" % (shop["slug"], datetime.now().strftime("%Y%m%d-%H%M")))
+    resp.call_on_close(lambda: os.path.exists(path) and os.remove(path))
+    return resp
+
+
+@app.delete("/api/platform/shops/<int:i>")
+def p_shop_delete(i):
+    shop = _shop_or_404(i)
+    if str(body().get("confirm") or "").strip().lower() != shop["slug"]:
+        raise ApiError("Type the shop code to confirm")
+    # the database file is kept on disk (renamed slug frees the code); nothing is merged anywhere
+    mdb().execute("UPDATE shops SET status='deleted', slug=slug||'~del'||id WHERE id=?", (i,))
+    paudit("Shop deleted", "%s (%s) - database file kept" % (shop["name"], shop["slug"]))
+    return jsonify(ok=True)
+
+
+@app.get("/api/platform/audit")
+def p_audit():
+    return jsonify(mrows("SELECT * FROM platform_audit ORDER BY id DESC LIMIT 500"))
+
+
+@app.post("/api/platform/password")
+def p_password():
+    d = body()
+    sa = mone("SELECT * FROM super_admins WHERE id=?", (g.super["id"],))
+    if not check_password_hash(sa["password_hash"], str(d.get("old", ""))):
+        raise ApiError("Current password is wrong")
+    if len(str(d.get("new", ""))) < 8:
+        raise ApiError("New password must be at least 8 characters")
+    mdb().execute("UPDATE super_admins SET password_hash=? WHERE id=?", (generate_password_hash(str(d["new"])), sa["id"]))
+    paudit("Platform password changed")
+    return jsonify(ok=True)
 
 
 @app.post("/api/logout")
@@ -508,7 +809,10 @@ def logout():
 
 @app.get("/api/me")
 def me():
-    return jsonify(user=g.user["username"], role=g.user["role"], name=g.user["name"], id=g.user["id"])
+    if getattr(g, "super", None):
+        return jsonify(platform=True, user=g.super["username"], name=g.super["name"], role="platform")
+    return jsonify(user=g.user["username"], role=g.user["role"], name=g.user["name"], id=g.user["id"],
+                   shop={"code": g.shop["slug"], "name": g.shop["name"], "expires_on": g.shop["expires_on"]})
 
 
 @app.post("/api/change-password")
@@ -2029,7 +2333,7 @@ def report(kind):
     return jsonify(columns=cols, rows=out)
 
 
-init_db()
+init_master()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))

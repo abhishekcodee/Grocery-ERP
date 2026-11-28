@@ -40,6 +40,9 @@ const ICONS = {
   alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/>',
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   basket: '<path d="m15 11-1 9M19 11l-4-7M2 11h20M3.5 11l1.6 7.4a2 2 0 0 0 2 1.6h9.8a2 2 0 0 0 2-1.6l1.7-7.4M4.5 15.5h15M5 11l4-7M9 11l1 9"/>',
+  shops: '<path d="M2 7l1.6-3.2A2 2 0 0 1 5.4 3h13.2a2 2 0 0 1 1.8 1.1L22 7"/><path d="M4 11v9a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-9"/><path d="M2 7h20v1a3 3 0 0 1-6 0 3 3 0 0 1-4 0 3 3 0 0 1-4 0 3 3 0 0 1-6 0Z"/><path d="M10 21v-5h4v5"/>',
+  paudit: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/>',
+  paccount: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   godowns: '<path d="M22 8.35V20a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8.35A2 2 0 0 1 3.26 6.5l8-3.2a2 2 0 0 1 1.48 0l8 3.2A2 2 0 0 1 22 8.35Z"/><path d="M6 18h12M6 14h12"/><rect x="6" y="10" width="12" height="12"/>',
   clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>', whatsapp: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
 };
@@ -164,27 +167,49 @@ const PAGES = [
   ['Accounts'], ['expenses', 'Expenses', 'manager'], ['reports', 'Reports', 'manager'],
   ['Admin'], ['users', 'Users', 'admin'], ['activity', 'Activity log', 'admin'], ['settings', 'Settings', 'cashier'],
 ];
-const visiblePages = () => PAGES.filter(p => p.length === 1 || can(p[2]));
+const PLATFORM_PAGES = [['Platform'], ['shops', 'Shops'], ['paudit', 'Activity log'], ['paccount', 'My account']];
+const visiblePages = () => ME.platform ? PLATFORM_PAGES : PAGES.filter(p => p.length === 1 || can(p[2]));
 
-function showLogin() { $('#app').style.display = 'none'; $('#login').style.display = 'flex'; $('#lp').focus(); }
+const lsGet = k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+function setLoginMode(plat) {
+  $('#login').classList.toggle('plat', plat);
+  $('#lul').textContent = plat ? 'Email' : 'Username';
+  $('#loginForm h2').textContent = plat ? 'Platform admin' : 'Welcome back';
+  $('#loginForm .mute').textContent = plat ? 'Manage all shops on this platform' : 'Sign in to your store account';
+  $('#platLink').textContent = plat ? '← Shop staff sign in' : 'Platform admin sign in';
+}
+function showLogin() {
+  $('#app').style.display = 'none'; $('#login').style.display = 'flex';
+  const code = (new URLSearchParams(location.search).get('shop') || lsGet('shop_code')).toLowerCase();
+  if (code) $('#ls').value = code;
+  setLoginMode(lsGet('login_mode') === 'platform');
+  ($('#login').classList.contains('plat') || $('#ls').value ? ($('#lu').value ? $('#lp') : $('#lu')) : $('#ls')).focus();
+}
+$('#platLink').onclick = e => { e.preventDefault(); const plat = !$('#login').classList.contains('plat'); setLoginMode(plat); lsSet('login_mode', plat ? 'platform' : ''); (plat ? $('#lu') : $('#ls')).focus(); };
 $('#loginForm').onsubmit = async e => {
   e.preventDefault();
   const btn = $('#loginForm button'), slow = setTimeout(() => { $('#le').textContent = 'Waking up the server, this can take up to a minute…'; }, 4000);
   btn.disabled = true; btn.textContent = 'Signing in…'; $('#le').textContent = '';
   try {
-    await api('POST', '/api/login', {username: $('#lu').value, password: $('#lp').value});
+    const plat = $('#login').classList.contains('plat'), shop = plat ? '' : $('#ls').value.trim().toLowerCase();
+    if (!plat && !shop) throw new Error('Enter your shop code');
+    await api('POST', '/api/login', {shop, username: $('#lu').value.trim(), password: $('#lp').value});
+    if (shop) lsSet('shop_code', shop);
     $('#le').textContent = ''; $('#lp').value = '';
     start();
   } catch (er) { $('#le').textContent = er.message; }
   finally { clearTimeout(slow); btn.disabled = false; btn.textContent = 'Sign in'; }
 };
 async function start() {
-  [ME, CFG, WH] = await Promise.all([api('GET', '/api/me'), api('GET', '/api/settings'), api('GET', '/api/warehouses')]);
+  ME = await api('GET', '/api/me');
+  if (ME.platform) { CFG = {shop_name: 'Platform console'}; WH = []; }
+  else [CFG, WH] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/warehouses')]);
   $('#login').style.display = 'none'; $('#app').style.display = 'flex';
   const vp = visiblePages().filter((p, i, a) => p.length > 1 || (a[i + 1] && a[i + 1].length > 1));
   const who = ME.name || ME.user;
   const initials = who.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
-  $('#nav').innerHTML = `<div class="brand"><div class="logo">${ic('basket', 20)}</div><div><b>${esc(CFG.shop_name || 'Grocery ERP')}</b><span>Grocery ERP</span></div></div>
+  $('#nav').innerHTML = `<div class="brand"><div class="logo">${ic('basket', 20)}</div><div><b>${esc(CFG.shop_name || 'Grocery ERP')}</b><span>${ME.platform ? 'Grocery ERP · all shops' : 'Shop code: ' + esc((ME.shop || {}).code || '')}</span></div></div>
     <nav class="menu">${vp.map(p => p.length === 1 ? `<div class="sec">${p[0]}</div>` : `<a data-p="${p[0]}" href="#${p[0]}">${ic(p[0])}<span>${p[1]}</span></a>`).join('')}</nav>
     <div class="me"><div class="av">${esc(initials)}</div><div><b>${esc(who)}</b><span>${esc(ME.role)}</span></div><button id="logout" title="Sign out" aria-label="Sign out">${ic('logout')}</button></div>`;
   $('#logout').onclick = async () => { await api('POST', '/api/logout'); showLogin(); };
@@ -196,7 +221,7 @@ async function route() {
   ROUTE_SEQ++;
   const p = (location.hash || '').slice(1);
   const ok = visiblePages().filter(x => x.length > 1);
-  const page = ok.find(x => x[0] === p) ? p : (can('manager') ? 'dashboard' : 'pos');
+  const page = ok.find(x => x[0] === p) ? p : (ME.platform ? 'shops' : can('manager') ? 'dashboard' : 'pos');
   document.querySelectorAll('nav a[data-p]').forEach(a => a.classList.toggle('on', a.dataset.p === page));
   document.body.classList.remove('nav-open');
   document.querySelectorAll('.ov').forEach(o => o.remove());
@@ -206,6 +231,7 @@ async function route() {
 }
 window.addEventListener('hashchange', route);
 const PAGE_INFO = {
+  shops: 'Every shop has its own separate database. Create shops, control access and take backups.', paudit: 'Everything done on the platform console', paccount: 'Your platform admin sign-in',
   dashboard: 'Your store at a glance', pos: 'Scan or tap items to bill', sales: 'Invoices, returns and credit notes',
   register: 'Open the drawer in the morning, tally it at night', products: 'Your catalogue, prices and stock levels',
   stock: 'Stock per godown and batch, expiry, transfers and physical counts', godowns: 'Your stores and warehouses, and what each one holds', purchases: 'Supplier bills, purchase orders and returns',
@@ -215,12 +241,12 @@ const PAGE_INFO = {
 };
 const theme = () => document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 function topbar(page) {
-  const sec = (() => { let s = ''; for (const p of PAGES) { if (p.length === 1) s = p[0]; else if (p[0] === page) return s; } return ''; })();
-  const title = (PAGES.find(p => p[0] === page) || [])[1] || '';
+  const sec = (() => { let s = ''; for (const p of visiblePages()) { if (p.length === 1) s = p[0]; else if (p[0] === page) return s; } return ''; })();
+  const title = (visiblePages().find(p => p[0] === page) || [])[1] || '';
   $('#crumbs').innerHTML = `<span>${esc(sec)}</span><span>/</span><b>${esc(title)}</b>`;
   const d = new Date().toLocaleDateString('en-IN', {weekday: 'short', day: 'numeric', month: 'short'});
   $('#tbRight').innerHTML = `<span class="datechip">${d}</span><button class="iconbtn" id="themeBtn" title="Toggle dark mode" aria-label="Toggle dark mode">${ic(theme() === 'dark' ? 'sun' : 'moon')}</button>` +
-    (page !== 'pos' ? `<a class="btn p" href="#pos">${ic('plus', 16)}<span class="lbl">New bill</span></a>` : '');
+    (page !== 'pos' && !ME.platform ? `<a class="btn p" href="#pos">${ic('plus', 16)}<span class="lbl">New bill</span></a>` : '');
   $('#themeBtn').onclick = () => { const t = theme() === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch (e) {} topbar(page); };
 }
 function decorateHead(page) {
@@ -940,7 +966,83 @@ document.addEventListener('keydown', e => {
   if (k) { e.preventDefault(); k(); }
 });
 
-const PAGE = {dashboard: pageDashboard, pos: pagePOS, products: pageProducts, purchases: pagePurchases, sales: pageSales, register: pageRegister,
+/* ---------- platform console (platform admin only) ---------- */
+const slugify = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
+const genPass = () => { const a = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; const r = new Uint32Array(10); crypto.getRandomValues(r); return [...r].map(x => a[x % a.length]).join(''); };
+function shareCreds(sh, username, password) {
+  const url = location.origin + '/?shop=' + encodeURIComponent(sh.slug);
+  const text = `${sh.name} - Grocery ERP login\nLink: ${url}\nShop code: ${sh.slug}\nUsername: ${username}\nPassword: ${password}\n\nPlease change the password after your first sign-in (Settings).`;
+  const m = modal('Login details · ' + sh.name, `<p class="mute">Share these with the shop owner. The password is shown only now.</p>
+    <div class="card" style="font-family:ui-monospace,monospace;white-space:pre-wrap;font-size:13px">${esc(text)}</div>`, null,
+    {extra: `<button type="button" class="btn" data-copy>Copy</button>${sh.phone ? `<a class="btn p" target="_blank" href="${waLink(sh.phone, text)}">Send on WhatsApp</a>` : ''}`});
+  m.form.querySelector('[data-copy]').onclick = () => { navigator.clipboard.writeText(text).then(() => toast('Copied'), () => toast('Copy failed - select the text', true)); };
+}
+async function pageShops() {
+  const list = await api('GET', '/api/platform/shops');
+  const t = todayStr(), soon = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+  const expired = sh => sh.expires_on && sh.expires_on < t;
+  const act = list.filter(x => x.status === 'active' && !expired(x)).length;
+  main.innerHTML = `<h2>Shops</h2><div class="row"><button class="btn p" id="snew">+ Add shop</button><input class="grow" id="sq" placeholder="Search shop, code, owner, phone, city"></div>
+    <div class="kpis">${kpi('Total shops', list.length, 'each with its own database', 'shops', 'hero')}${kpi('Active', act, 'can sign in now', 'trend')}
+    ${kpi('Paused / expired', list.length - act, 'cannot sign in', 'alert', list.length - act ? 't-red' : '')}${kpi('Expiring in 7 days', list.filter(x => x.expires_on && x.expires_on >= t && x.expires_on <= soon).length, 'renew soon', 'calendar', 't-amber')}
+    ${kpi('Sales this month', shortMoney(list.reduce((a, x) => a + x.sales_month, 0)), list.reduce((a, x) => a + x.bills_month, 0) + ' bills across shops', 'sales', 't-blue')}</div>
+    <div class="card tw" id="slist"></div>`;
+  const draw = () => {
+    const q = $('#sq').value.toLowerCase();
+    const rowsHtml = list.filter(x => !q || [x.name, x.slug, x.owner_name, x.phone, x.city].join(' ').toLowerCase().includes(q)).map(x => {
+      const st = x.status !== 'active' ? ['x', 'Paused'] : expired(x) ? ['x', 'Expired'] : ['', 'Active'];
+      return `<tr><td><b>${esc(x.name)}</b><br><span class="sm mute">${esc(x.slug)}</span></td><td>${esc(x.owner_name || '—')}<br><span class="sm mute">${esc(x.phone || '')}</span></td><td>${esc(x.city || '—')}</td>
+        <td class="r">${x.users}</td><td class="r">${x.products}</td><td class="r">${x.bills_month}<br><span class="sm mute">${shortMoney(x.sales_month)}</span></td><td class="nw">${x.last_sale ? esc(x.last_sale.slice(0, 10)) : '<span class="mute">never</span>'}</td>
+        <td class="nw">${x.expires_on ? `<span class="${expired(x) ? 'low' : x.expires_on <= soon ? 'warn' : ''}">${esc(x.expires_on)}</span>` : '<span class="mute">No expiry</span>'}</td><td><span class="pill ${st[0]}">${st[1]}</span></td>
+        <td class="r nw"><button class="btn sm ${x.status === 'active' ? '' : 'p'}" data-tog="${x.id}">${x.status === 'active' ? 'Pause' : 'Activate'}</button> ${more(`<button data-ed="${x.id}">Edit details / expiry</button><button data-pw="${x.id}">Reset password</button><a href="/api/platform/shops/${x.id}/backup">Download backup</a><button class="d" data-del="${x.id}">Delete shop</button>`)}</td></tr>`; }).join('');
+    $('#slist').innerHTML = table(['Shop', 'Owner', 'City', ['Users', 'r'], ['Products', 'r'], ['Bills (month)', 'r'], 'Last sale', 'Access till', 'Status', ''], rowsHtml, list.length ? 'No shops match.' : 'No shops yet. Click “Add shop” to create the first one.');
+    const on = (k, fn) => $('#slist').querySelectorAll(`[data-${k}]`).forEach(b => b.onclick = () => fn(list.find(x => x.id == b.dataset[k])));
+    on('tog', guard(async x => { const to = x.status === 'active' ? 'suspended' : 'active';
+      if (to === 'suspended' && !confirm(`Pause ${x.name}? Its users will be signed out and cannot sign in until you activate it again. Data is kept.`)) return;
+      await api('PUT', '/api/platform/shops/' + x.id, {status: to}); toast(x.name + (to === 'active' ? ' activated' : ' paused')); route(); }));
+    on('ed', editShop);
+    on('pw', async x => { const users = await api('GET', `/api/platform/shops/${x.id}/users`); const pw = genPass();
+      modal('Reset password · ' + x.name, `<div class="form">${sel('username', 'User', users.map(u => [u.username, `${u.username} (${u.role}${u.active ? '' : ', disabled'})`]), (users.find(u => u.role === 'admin') || {}).username, 'full')}${fld('password', 'New password', pw, 'text', 'required minlength="6"', 'full')}</div>`,
+        async d => { const r = await api('POST', `/api/platform/shops/${x.id}/reset-password`, d); toast('Password reset'); shareCreds(x, r.username, d.password); }, {label: 'Reset password'}); });
+    on('del', x => modal('Delete ' + x.name, `<p>The shop disappears from the platform and nobody can sign in to it. Its database file is kept on the server (not merged anywhere) so it can be restored by support.</p><p class="mute">Tip: download a backup first.</p>${fld('confirm', `Type <b>${esc(x.slug)}</b> to confirm`, '', 'text', 'required autocomplete="off"')}`,
+      async d => { await api('DELETE', '/api/platform/shops/' + x.id, d); toast('Shop deleted'); route(); }, {label: 'Delete shop'}));
+  };
+  const editShop = x => modal('Edit · ' + x.name, `<div class="form">${fld('name', 'Shop name *', x.name, 'text', 'required', 'full')}${fld('owner_name', 'Owner name', x.owner_name)}${fld('phone', 'Owner phone', x.phone, 'tel')}${fld('email', 'Email', x.email, 'email')}${fld('city', 'City', x.city)}
+    ${fld('expires_on', 'Access till (empty = no expiry)', x.expires_on, 'date')}<div><label>Quick extend</label><div style="display:flex;gap:6px"><button type="button" class="btn sm" data-ext="30">+1 month</button><button type="button" class="btn sm" data-ext="365">+1 year</button></div></div>
+    ${fld('notes', 'Notes (plan, payment…)', x.notes, 'text', '', 'full')}</div><p class="mute sm">Shop code <b>${esc(x.slug)}</b> cannot be changed.</p>`,
+    async d => { await api('PUT', '/api/platform/shops/' + x.id, d); toast('Saved'); route(); });
+  $('#sq').oninput = draw; draw();
+  $('#snew').onclick = () => {
+    const pw = genPass();
+    const {form} = modal('Add shop', `<div class="form">${fld('name', 'Shop name *', '', 'text', 'required placeholder="e.g. Sharma Kirana Store"', 'full')}
+      ${fld('slug', 'Shop code * (used to sign in)', '', 'text', 'required pattern="[a-z0-9][a-z0-9-]{2,29}" placeholder="sharma-kirana"')}${fld('city', 'City', '')}
+      ${fld('owner_name', 'Owner name', '')}${fld('phone', 'Owner phone (WhatsApp)', '', 'tel')}${fld('email', 'Owner email', '', 'email', '', 'full')}
+      ${fld('admin_username', 'Shop admin username *', 'owner', 'text', 'required minlength="3"')}${fld('admin_password', 'Shop admin password *', pw, 'text', 'required minlength="6"')}
+      ${fld('expires_on', 'Access till (empty = no expiry)', '', 'date')}${sel('sample', 'Start with', [['0', 'Empty shop'], ['1', 'Sample products (demo)']], '0')}</div>
+      <p class="mute sm">A new, separate database is created for this shop. Nothing is shared with other shops.</p>`,
+      async d => { const r = await api('POST', '/api/platform/shops', d); toast('Shop created'); await route(); shareCreds({slug: r.slug, name: d.name, phone: d.phone}, r.admin_username, d.admin_password); }, {label: 'Create shop'});
+    let touched = false;
+    form.slug.oninput = () => { touched = true; form.slug.value = form.slug.value.toLowerCase().replace(/[^a-z0-9-]/g, ''); };
+    form.name.oninput = () => { if (!touched) form.slug.value = slugify(form.name.value); };
+  };
+}
+document.addEventListener('click', e => {  // "+1 month / +1 year" buttons in the shop edit dialog
+  const b = e.target.closest('[data-ext]'); if (!b) return; const f = b.closest('form').expires_on;
+  const base = f.value && f.value > todayStr() ? new Date(f.value + 'T00:00') : new Date(); base.setDate(base.getDate() + +b.dataset.ext); f.value = base.toISOString().slice(0, 10);
+});
+async function pagePAudit() {
+  const list = await api('GET', '/api/platform/audit');
+  main.innerHTML = `<h2>Activity log</h2><div class="card tw">${table(['Time', 'User', 'Action', 'Detail'], list.map(a => `<tr><td class="nw">${esc(a.ts)}</td><td>${esc(a.user)}</td><td>${esc(a.action)}</td><td class="mute">${esc(a.detail)}</td></tr>`).join(''))}</div>`;
+}
+async function pageAccount() {
+  main.innerHTML = `<h2>My account</h2><div class="grid g2"><form class="card" id="pf"><b>Change password</b><div class="form" style="margin-top:10px">
+    <div class="full"><label>Email</label><input value="${esc(ME.user)}" disabled></div>${fld('old', 'Current password', '', 'password', 'required autocomplete="current-password"', 'full')}${fld('new', 'New password (min 8)', '', 'password', 'required minlength="8" autocomplete="new-password"', 'full')}</div>
+    <div class="acts"><button class="btn p">Change password</button></div></form>
+    <div class="card"><b>How shops sign in</b><p class="mute">Shop staff open this website, enter their <b>shop code</b>, username and password. You can send a direct link like <code>${esc(location.origin)}/?shop=CODE</code> so the code is filled in.</p></div></div>`;
+  $('#pf').onsubmit = guard(async e => { e.preventDefault(); await api('POST', '/api/platform/password', {old: e.target.old.value, new: e.target.new.value}); e.target.reset(); toast('Password changed'); });
+}
+
+const PAGE = {shops: pageShops, paudit: pagePAudit, paccount: pageAccount, dashboard: pageDashboard, pos: pagePOS, products: pageProducts, purchases: pagePurchases, sales: pageSales, register: pageRegister,
   customers: partyPage('customers', 'Customer', 'Receive payment'), suppliers: partyPage('suppliers', 'Supplier', 'Pay supplier'),
   stock: pageStock, godowns: pageGodowns, expenses: pageExpenses, reports: pageReports, users: pageUsers, activity: pageActivity, settings: pageSettings};
 

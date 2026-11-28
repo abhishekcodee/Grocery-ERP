@@ -2007,8 +2007,8 @@ INVOICE_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>{{ s.i
 {% if saved > 0.005 %}<div class="save">You saved &#8377;{{ '%.2f'|format(saved) }} on this bill!</div>{% endif %}
 {% if s.customer and (s.points_earned or s.points_redeemed) %}<p class="sm">Points earned: {{ '%g'|format(s.points_earned) }} &middot; Balance: {{ '%g'|format(s.customer_points) }}</p>{% endif %}
 <p style="margin-top:10px">{{ cfg.invoice_footer }}</p>
-<p class="np"><br><button onclick="window.print()">Print</button></p>
-<script>if(location.search.indexOf('print=1')>-1)window.print()</script></body></html>"""
+<p class="np"><br><button onclick="(window.AndroidApp?AndroidApp.print():window.print())">Print</button></p>
+<script>if(location.search.indexOf('print=1')>-1)(window.AndroidApp?AndroidApp.print():window.print())</script></body></html>"""
 
 DOC_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>{{ title }} {{ no }}</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><style>{{ css }}{% if wide %} body{max-width:760px}{% endif %}</style></head><body>
@@ -2021,8 +2021,8 @@ DOC_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>{{ title }
 <table class="tot">{% for k, v in totals %}<tr class="{{ 'b' if loop.last else '' }}"><td>{{ k }}</td><td>{{ v }}</td></tr>{% endfor %}</table>
 {% if words %}<p class="sm" style="margin-top:6px">{{ words }}</p>{% endif %}
 {% if note %}<p class="sm" style="margin-top:6px">Note: {{ note }}</p>{% endif %}
-<p class="np"><br><button onclick="window.print()">Print</button></p>
-<script>if(location.search.indexOf('print=1')>-1)window.print()</script></body></html>"""
+<p class="np"><br><button onclick="(window.AndroidApp?AndroidApp.print():window.print())">Print</button></p>
+<script>if(location.search.indexOf('print=1')>-1)(window.AndroidApp?AndroidApp.print():window.print())</script></body></html>"""
 
 LABELS_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>Barcode labels</title><style>
 body{font-family:Arial,sans-serif;margin:10px} .g{display:flex;flex-wrap:wrap;gap:4px}
@@ -2030,7 +2030,7 @@ body{font-family:Arial,sans-serif;margin:10px} .g{display:flex;flex-wrap:wrap;ga
 .n{font-size:10px;font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.s{font-size:8px;color:#333}
 .p{display:flex;justify-content:space-between;font-size:10px}.code{font:9px monospace;text-align:center}
 @media print{.np{display:none}.l{border-color:transparent}}</style></head><body>
-<p class="np"><button onclick="window.print()">Print labels</button> &nbsp; 50 &times; 30 mm labels</p><div class="g">
+<p class="np"><button onclick="(window.AndroidApp?AndroidApp.print():window.print())">Print labels</button> &nbsp; 50 &times; 30 mm labels</p><div class="g">
 {% for p in labels %}<div class="l"><div class="s">{{ shop }}</div><div class="n">{{ p.name }}</div>{{ p.svg }}<div class="code">{{ p.code }}</div>
 <div class="p"><span>MRP &#8377;{{ '%.2f'|format(p.mrp) }}</span><b>Our price &#8377;{{ '%.2f'|format(p.price) }}</b></div></div>{% endfor %}
 </div></body></html>"""

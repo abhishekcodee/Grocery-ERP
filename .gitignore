@@ -8,3 +8,11 @@ grocery.db-*
 node_modules/
 .wrangler/
 data/
+
+# Android build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.jks
+*.keystore

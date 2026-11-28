@@ -1,0 +1,39 @@
+plugins { id "com.android.application" }
+
+// Server the app opens. Override at build time: gradle assembleRelease -PserverUrl=https://your-domain
+def serverUrl = (project.findProperty("serverUrl") ?: "https://grocery-erp.amanupadhyay2030.workers.dev/").toString()
+def ks = System.getenv("ANDROID_KEYSTORE_FILE")
+
+android {
+    namespace "com.groceryerp.app"
+    compileSdk 35
+    defaultConfig {
+        applicationId "com.groceryerp.app"
+        minSdk 26
+        targetSdk 35
+        versionCode((System.getenv("VERSION_CODE") ?: "1") as int)
+        versionName "1.0." + (System.getenv("VERSION_CODE") ?: "1")
+        buildConfigField "String", "SERVER_URL", "\"${serverUrl}\""
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            if (ks) {  // stable signing key from CI secrets, so updates install over the old app
+                storeFile file(ks)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig ks ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

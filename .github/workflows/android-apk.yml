@@ -1,0 +1,65 @@
+name: Build Android APK
+# Builds the Grocery ERP Android app (android/) and, on main, publishes it as the GitHub release "android-latest".
+# Optional secrets for a stable signing key (so new versions install over old ones without uninstalling):
+#   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+on:
+  push:
+    branches: [main, "ccr-*"]
+    paths: ["android/**", ".github/workflows/android-apk.yml"]
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "Server URL the app opens"
+        default: "https://grocery-erp.amanupadhyay2030.workers.dev/"
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION_CODE: ${{ github.run_number }}
+      SERVER_URL: ${{ github.event.inputs.server_url || 'https://grocery-erp.amanupadhyay2030.workers.dev/' }}
+      HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+      - name: Decode signing key
+        if: env.HAS_KEY == 'true'
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" >> "$GITHUB_ENV"
+      - name: Build APK
+        working-directory: android
+        run: gradle --no-daemon assembleRelease -PserverUrl="$SERVER_URL"
+      - name: Rename APK
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk "out/GroceryERP-v1.0.${VERSION_CODE}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk out/GroceryERP.apk
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GroceryERP-apk
+          path: out/GroceryERP-v1.0.*.apk
+      - name: Publish release "android-latest"
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: Grocery ERP Android app (latest)
+          make_latest: true
+          body: |
+            Download **GroceryERP.apk** below and open it on your Android phone (allow "Install unknown apps" when asked).
+            Build ${{ github.run_number }} · opens ${{ env.SERVER_URL }}
+          files: |
+            out/GroceryERP.apk
+            out/GroceryERP-v1.0.*.apk

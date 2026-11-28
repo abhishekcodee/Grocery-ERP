@@ -130,6 +130,9 @@ function tabs(el, list, active) {
 function downloadCSV(name, rowsArr) {
   const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
   const csv = '﻿' + rowsArr.map(r => r.map(q).join(',')).join('\n');
+  if (window.AndroidApp) {  // Android app: blob downloads are not supported by the WebView, hand the file to the app
+    AndroidApp.saveFile(btoa(unescape(encodeURIComponent(csv))), name, 'text/csv'); return;
+  }
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'})); a.download = name; a.click();
 }
 function parseCSV(text) {
@@ -147,8 +150,12 @@ function parseCSV(text) {
   return out.filter(r => r.some(c => c.trim()));
 }
 function printHTML(title, html) {
+  const doc = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>body{font-family:Arial,sans-serif;font-size:13px;margin:16px}table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #ccc;padding:4px 6px;text-align:left}.r{text-align:right}h2,p{margin:4px 0}</style></head><body><h2>${esc(CFG.shop_name || '')}</h2><p>${esc(title)}</p>${html}<script>window.AndroidApp?AndroidApp.print():window.print()<\/script></body></html>`;
+  if (window.AndroidApp) {  // app has a single window: show the printable page here, with a way back
+    document.open(); document.write(doc.replace('<body>', '<body><p class="np"><button onclick="location.reload()" style="padding:10px 16px;font-size:15px">&larr; Back to app</button></p><style>@media print{.np{display:none}}</style>')); document.close(); return;
+  }
   const w = window.open('', '_blank');
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>body{font-family:Arial,sans-serif;font-size:13px;margin:16px}table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #ccc;padding:4px 6px;text-align:left}.r{text-align:right}h2,p{margin:4px 0}</style></head><body><h2>${esc(CFG.shop_name || '')}</h2><p>${esc(title)}</p>${html}<script>window.print()<\/script></body></html>`);
+  w.document.write(doc);
   w.document.close();
 }
 /* product picker: <input list> with name/SKU/barcode matching */

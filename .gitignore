@@ -5,3 +5,5 @@ grocery.db-*
 .secret
 .env
 .vercel/
+node_modules/
+.wrangler/

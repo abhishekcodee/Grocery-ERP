@@ -1,0 +1,10 @@
+.git
+__pycache__
+*.pyc
+grocery.db*
+.secret
+.env
+node_modules
+.wrangler
+functions
+.github

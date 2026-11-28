@@ -25,8 +25,26 @@ Existing databases are upgraded automatically on start-up (new columns/tables ar
 
 ## Deploy
 
-**Backend → Render:** New → Blueprint → pick this repo (uses `render.yaml`: gunicorn + 1 GB persistent disk for the SQLite file).
-Note: a free Render instance has no persistent disk, so the database would reset on every restart/deploy.
+Architecture: **Cloudflare Pages** serves the frontend (`static/`) and a Pages Function (`functions/`) proxies `/api`, `/invoice`
+and `/print` to the **Flask backend**. The browser only ever talks to the Pages domain, so login cookies are first-party and no CORS is needed.
 
-**Frontend → Vercel:** Import this repo. In `vercel.json` replace `YOUR-RENDER-SERVICE` with your Render hostname.
-Vercel serves `static/` and proxies `/api`, `/invoice` and `/print` to Render, so the browser stays same-origin and login cookies just work.
+### 1. Backend → Render
+New → **Blueprint** → pick this repo. `render.yaml` creates `grocery-erp-api` (gunicorn, `SECRET_KEY` generated,
+1 GB persistent disk at `/var/data` for the SQLite database, health check `/api/health`).
+The disk needs a paid instance (Starter); on the free plan the database is wiped on every restart/deploy.
+Note the service URL, e.g. `https://grocery-erp-api.onrender.com`.
+
+Other hosts: the `Dockerfile` runs anywhere (Railway, Fly.io, a VPS). Mount a volume at `/data` and set `COOKIE_SECURE=1` behind HTTPS.
+
+### 2. Frontend → Cloudflare Pages
+Set `BACKEND_URL` in `wrangler.toml` to the backend URL, then either
+
+* **CLI:** `npx wrangler pages project create grocery-erp --production-branch=main` once, then `npx wrangler pages deploy`
+* **GitHub Actions:** add repo secrets `CLOUDFLARE_API_TOKEN` (permission *Cloudflare Pages: Edit*) and `CLOUDFLARE_ACCOUNT_ID`;
+  `.github/workflows/deploy-cloudflare.yml` deploys on every push to `main`.
+
+Open `https://grocery-erp.pages.dev` (or your custom domain) and sign in. Change the admin password right away.
+
+Local test of the Cloudflare setup: run `python app.py`, then `npx wrangler pages dev static --binding BACKEND_URL=http://127.0.0.1:5000`.
+
+**Vercel (alternative):** `vercel.json` does the same proxying; replace `YOUR-RENDER-SERVICE` with your Render hostname.

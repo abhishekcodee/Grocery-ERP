@@ -23,7 +23,7 @@ app = Flask(__name__, static_folder=os.path.join(BASE, "static"), static_url_pat
 def _secret():
     if os.environ.get("SECRET_KEY"):
         return os.environ["SECRET_KEY"]
-    p = os.path.join(BASE, ".secret")
+    p = os.path.join(os.path.dirname(DB_PATH) or BASE, ".secret")  # kept next to the database so it survives redeploys
     if not os.path.exists(p):
         with open(p, "w") as f:
             f.write(secrets.token_hex(32))
@@ -33,7 +33,7 @@ def _secret():
 
 app.secret_key = _secret()
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = bool(os.environ.get("RENDER"))  # https-only cookie in production
+app.config["SESSION_COOKIE_SECURE"] = bool(os.environ.get("RENDER") or os.environ.get("COOKIE_SECURE"))  # https-only cookie in production
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
 

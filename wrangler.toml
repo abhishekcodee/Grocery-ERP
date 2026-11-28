@@ -1,0 +1,8 @@
+# Cloudflare Pages: serves static/ and runs functions/ (proxy to the Flask backend)
+name = "grocery-erp"
+pages_build_output_dir = "static"
+compatibility_date = "2026-11-01"
+
+[vars]
+# Public URL of the Flask backend (Render). Change it here or in the Pages dashboard.
+BACKEND_URL = "https://grocery-erp-api.onrender.com"

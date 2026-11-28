@@ -6,9 +6,22 @@ Flask + SQLite. No build step.
     python app.py          # http://localhost:5000   (PORT=8080 python app.py to change)
 
 Login: **admin / admin123** (change in Settings). Data lives in `grocery.db` (sample products are seeded on first run; delete the file to reset).
+Existing databases are upgraded automatically on start-up (new columns/tables are added, old balances become opening ledger entries).
 
-Modules: Dashboard, POS billing (GST-inclusive, cash/UPI/card/credit, printable invoice), Products, Purchases (updates stock + cost),
-Sales/cancel, Customers (udhaar + payments), Suppliers (payables), Stock adjustments + log, Reports (CSV export), Settings.
+## Modules
+
+| Area | What you get |
+|---|---|
+| **Billing (POS)** | Barcode/SKU scan, category filter, GST-inclusive prices, discount in ₹ or %, round-off, cash / UPI / card / **split** / **udhaar** (credit), cash-tendered → change, **hold & resume bills**, quick-add customer, loyalty points earn & redeem, credit-limit check, WhatsApp bill, printable thermal invoice (MRP savings, amount in words, CGST/SGST). Shortcuts F2/F4/F8/F9. |
+| **Sales & Returns** | Invoice list with filters, cancel (stock + credit reversed), **partial sales returns** with credit notes (cash/UPI refund or adjust in customer account, restock or mark damaged). |
+| **Cash register** | Open with opening cash, live expected cash (cash sales, refunds, receipts, supplier payments, cash expenses), close with counted cash → short/excess, history. |
+| **Products** | Brand, category, HSN, MRP/cost/price, margin %, reorder level, expiry, **CSV import/export**, **barcode label printing** (Code 128), per-product stock history. |
+| **Stock** | Movement log, manual adjustments with reasons, **stock take** (physical count → automatic corrections). |
+| **Purchases** | Purchase bills (update stock, cost, optional new selling price/MRP, expiry), **purchase orders** (auto-suggest from low stock, print, receive into a bill), **returns to supplier** with debit notes. |
+| **Customers / Suppliers** | Opening balance, credit limit, loyalty points, payments, full **ledger statement** with running balance (printable), customer bill history, WhatsApp payment reminders. |
+| **Expenses** | Rent, salary, electricity… by category and payment mode. |
+| **Reports** (CSV + print) | Daily sales, by product / category / cashier / hour, payment modes, returns, top customers, **Profit & Loss**, **day book**, expenses, purchase register, dues, GST by rate, **HSN-wise GST**, stock valuation (cost & MRP), low stock, expiry, dead stock. |
+| **Users & roles** | Admin / Manager / Cashier with server-side permissions, **activity (audit) log**, database **backup download**. |
 
 ## Deploy
 
@@ -16,4 +29,4 @@ Sales/cancel, Customers (udhaar + payments), Suppliers (payables), Stock adjustm
 Note: a free Render instance has no persistent disk, so the database would reset on every restart/deploy.
 
 **Frontend → Vercel:** Import this repo. In `vercel.json` replace `YOUR-RENDER-SERVICE` with your Render hostname.
-Vercel serves `static/` and proxies `/api` and `/invoice` to Render, so the browser stays same-origin and login cookies just work.
+Vercel serves `static/` and proxies `/api`, `/invoice` and `/print` to Render, so the browser stays same-origin and login cookies just work.

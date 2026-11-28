@@ -1,8 +1,21 @@
 {
   "outputDirectory": "static",
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://YOUR-RENDER-SERVICE.onrender.com/api/:path*" },
-    { "source": "/invoice/:path*", "destination": "https://YOUR-RENDER-SERVICE.onrender.com/invoice/:path*" },
-    { "source": "/static/:path*", "destination": "/:path*" }
+    {
+      "source": "/api/:path*",
+      "destination": "https://YOUR-RENDER-SERVICE.onrender.com/api/:path*"
+    },
+    {
+      "source": "/invoice/:path*",
+      "destination": "https://YOUR-RENDER-SERVICE.onrender.com/invoice/:path*"
+    },
+    {
+      "source": "/print/:path*",
+      "destination": "https://YOUR-RENDER-SERVICE.onrender.com/print/:path*"
+    },
+    {
+      "source": "/static/:path*",
+      "destination": "/:path*"
+    }
   ]
 }

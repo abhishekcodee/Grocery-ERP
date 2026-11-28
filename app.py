@@ -1,13 +1,17 @@
 """Grocery ERP - Flask + SQLite. Run: python app.py  ->  http://localhost:5000
 Default login: admin / admin123 (change it in Settings)."""
+import json
+import math
 import os
+import re
 import secrets
 import sqlite3
+import tempfile
 from datetime import datetime, timedelta
-from functools import wraps
 
 from flask import (Flask, abort, g, jsonify, render_template_string, request,
-                   send_from_directory, session)
+                   send_file, send_from_directory, session)
+from markupsafe import Markup
 from werkzeug.security import check_password_hash, generate_password_hash
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -31,32 +35,85 @@ app.secret_key = _secret()
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = bool(os.environ.get("RENDER"))  # https-only cookie in production
 app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
+  name TEXT DEFAULT '', role TEXT DEFAULT 'admin', active INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS products(
   id INTEGER PRIMARY KEY, sku TEXT UNIQUE, barcode TEXT, name TEXT NOT NULL, category TEXT DEFAULT '',
   unit TEXT DEFAULT 'pcs', mrp REAL DEFAULT 0, cost REAL DEFAULT 0, price REAL NOT NULL DEFAULT 0,
-  gst REAL DEFAULT 0, stock REAL DEFAULT 0, reorder REAL DEFAULT 0, expiry TEXT DEFAULT '', active INTEGER DEFAULT 1);
+  gst REAL DEFAULT 0, stock REAL DEFAULT 0, reorder REAL DEFAULT 0, expiry TEXT DEFAULT '', active INTEGER DEFAULT 1,
+  hsn TEXT DEFAULT '', brand TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS suppliers(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT DEFAULT '', email TEXT DEFAULT '',
   address TEXT DEFAULT '', gstin TEXT DEFAULT '', balance REAL DEFAULT 0, active INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS customers(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT DEFAULT '',
-  address TEXT DEFAULT '', balance REAL DEFAULT 0, active INTEGER DEFAULT 1);
+  address TEXT DEFAULT '', balance REAL DEFAULT 0, active INTEGER DEFAULT 1,
+  email TEXT DEFAULT '', gstin TEXT DEFAULT '', credit_limit REAL DEFAULT 0, points REAL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY, bill_no TEXT, supplier_id INTEGER, date TEXT,
-  total REAL, paid REAL, note TEXT DEFAULT '');
+  total REAL, paid REAL, note TEXT DEFAULT '', paid_mode TEXT DEFAULT 'cash', po_id INTEGER, user_id INTEGER, created_at TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS purchase_items(id INTEGER PRIMARY KEY, purchase_id INTEGER, product_id INTEGER,
   qty REAL, cost REAL, expiry TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS sales(id INTEGER PRIMARY KEY, invoice_no TEXT, date TEXT, customer_id INTEGER,
-  subtotal REAL, discount REAL, taxable REAL, gst REAL, total REAL, paid REAL, payment_mode TEXT, status TEXT DEFAULT 'completed');
+  subtotal REAL, discount REAL, taxable REAL, gst REAL, total REAL, paid REAL, payment_mode TEXT, status TEXT DEFAULT 'completed',
+  user_id INTEGER, round_off REAL DEFAULT 0, points_earned REAL DEFAULT 0, points_redeemed REAL DEFAULT 0,
+  points_value REAL DEFAULT 0, cancelled_at TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS sale_items(id INTEGER PRIMARY KEY, sale_id INTEGER, product_id INTEGER, name TEXT,
-  qty REAL, price REAL, gst REAL, line_total REAL, taxable REAL, gst_amt REAL, cost REAL DEFAULT 0);
+  qty REAL, price REAL, gst REAL, line_total REAL, taxable REAL, gst_amt REAL, cost REAL DEFAULT 0,
+  mrp REAL DEFAULT 0, hsn TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS sale_payments(id INTEGER PRIMARY KEY, sale_id INTEGER, mode TEXT, amount REAL);
+CREATE TABLE IF NOT EXISTS sale_returns(id INTEGER PRIMARY KEY, cn_no TEXT, sale_id INTEGER, date TEXT, amount REAL,
+  refund_mode TEXT, reason TEXT DEFAULT '', restock INTEGER DEFAULT 1, user_id INTEGER);
+CREATE TABLE IF NOT EXISTS sale_return_items(id INTEGER PRIMARY KEY, return_id INTEGER, sale_item_id INTEGER, product_id INTEGER,
+  name TEXT, qty REAL, amount REAL, taxable REAL, gst_amt REAL, gst REAL, cost REAL, hsn TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS purchase_returns(id INTEGER PRIMARY KEY, dn_no TEXT, supplier_id INTEGER, purchase_id INTEGER,
+  date TEXT, amount REAL, refund_mode TEXT, note TEXT DEFAULT '', user_id INTEGER);
+CREATE TABLE IF NOT EXISTS purchase_return_items(id INTEGER PRIMARY KEY, return_id INTEGER, product_id INTEGER, qty REAL, cost REAL);
+CREATE TABLE IF NOT EXISTS purchase_orders(id INTEGER PRIMARY KEY, supplier_id INTEGER, date TEXT, expected TEXT DEFAULT '',
+  status TEXT DEFAULT 'open', note TEXT DEFAULT '', total REAL DEFAULT 0, purchase_id INTEGER, user_id INTEGER);
+CREATE TABLE IF NOT EXISTS po_items(id INTEGER PRIMARY KEY, po_id INTEGER, product_id INTEGER, qty REAL, cost REAL);
+CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY, date TEXT, category TEXT, amount REAL, mode TEXT DEFAULT 'cash',
+  note TEXT DEFAULT '', user_id INTEGER, created_at TEXT);
+CREATE TABLE IF NOT EXISTS registers(id INTEGER PRIMARY KEY, user_id INTEGER, opened_at TEXT, opening REAL,
+  closed_at TEXT, counted REAL, expected REAL, note TEXT DEFAULT '', status TEXT DEFAULT 'open', closed_by INTEGER);
+CREATE TABLE IF NOT EXISTS holds(id INTEGER PRIMARY KEY, label TEXT, data TEXT, user_id INTEGER, created_at TEXT);
+CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY, party_type TEXT, party_id INTEGER, date TEXT, kind TEXT,
+  ref TEXT DEFAULT '', debit REAL DEFAULT 0, credit REAL DEFAULT 0, note TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, ts TEXT, user TEXT, action TEXT, detail TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS stock_log(id INTEGER PRIMARY KEY, product_id INTEGER, change REAL, reason TEXT, ref TEXT, date TEXT);
-CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY, party_type TEXT, party_id INTEGER, amount REAL, mode TEXT, date TEXT, note TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY, party_type TEXT, party_id INTEGER, amount REAL, mode TEXT, date TEXT,
+  note TEXT DEFAULT '', user_id INTEGER);
+"""
+
+INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_sales_date ON sales(date);
+CREATE INDEX IF NOT EXISTS idx_sales_customer ON sales(customer_id);
 CREATE INDEX IF NOT EXISTS idx_items_sale ON sale_items(sale_id);
 CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode);
+CREATE INDEX IF NOT EXISTS idx_salepay_sale ON sale_payments(sale_id);
+CREATE INDEX IF NOT EXISTS idx_sri_item ON sale_return_items(sale_item_id);
+CREATE INDEX IF NOT EXISTS idx_ledger_party ON ledger(party_type, party_id);
 """
+
+# columns added after the first release; added to existing databases on start-up
+MIGRATE_COLS = {
+    "users": [("name", "TEXT DEFAULT ''"), ("role", "TEXT DEFAULT 'admin'"), ("active", "INTEGER DEFAULT 1")],
+    "products": [("hsn", "TEXT DEFAULT ''"), ("brand", "TEXT DEFAULT ''")],
+    "customers": [("email", "TEXT DEFAULT ''"), ("gstin", "TEXT DEFAULT ''"), ("credit_limit", "REAL DEFAULT 0"), ("points", "REAL DEFAULT 0")],
+    "purchases": [("paid_mode", "TEXT DEFAULT 'cash'"), ("po_id", "INTEGER"), ("user_id", "INTEGER"), ("created_at", "TEXT DEFAULT ''")],
+    "sales": [("user_id", "INTEGER"), ("round_off", "REAL DEFAULT 0"), ("points_earned", "REAL DEFAULT 0"),
+              ("points_redeemed", "REAL DEFAULT 0"), ("points_value", "REAL DEFAULT 0"), ("cancelled_at", "TEXT DEFAULT ''")],
+    "sale_items": [("mrp", "REAL DEFAULT 0"), ("hsn", "TEXT DEFAULT ''")],
+    "payments": [("user_id", "INTEGER")],
+}
+
+DEFAULT_SETTINGS = {"shop_name": "My Grocery Store", "shop_address": "Main Market Road", "shop_phone": "",
+                    "shop_gstin": "", "invoice_footer": "Thank you! Visit again.", "round_off": "1",
+                    "loyalty_enabled": "1", "loyalty_earn_per": "100", "loyalty_point_value": "1"}
+SETTING_KEYS = tuple(DEFAULT_SETTINGS)
+ROLES = {"cashier": 1, "manager": 2, "admin": 3}
+EXPENSE_CATEGORIES = ["Rent", "Electricity", "Salary", "Transport", "Packaging", "Maintenance", "Tea / Snacks", "Internet / Phone", "Other"]
 
 
 # ---------------------------------------------------------------- db helpers
@@ -84,6 +141,11 @@ def one(sql, args=()):
     return dict(r) if r else None
 
 
+def val(sql, args=()):
+    r = db().execute(sql, args).fetchone()
+    return (r[0] if r[0] is not None else 0) if r else 0
+
+
 def now():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -105,6 +167,20 @@ def num(v, default=0.0):
         raise ApiError("Invalid number: %r" % (v,))
 
 
+def body():
+    return request.get_json(silent=True) or {}
+
+
+def cfg():
+    s = dict(DEFAULT_SETTINGS)
+    s.update({r["key"]: r["value"] for r in rows("SELECT * FROM settings")})
+    return s
+
+
+def uid():
+    return g.user["id"] if getattr(g, "user", None) else None
+
+
 class ApiError(Exception):
     def __init__(self, msg, code=400):
         super().__init__(msg)
@@ -121,6 +197,8 @@ def integrity(e):
     msg = "Duplicate or invalid data"
     if "products.sku" in str(e):
         msg = "SKU already exists"
+    if "users.username" in str(e):
+        msg = "Username already exists"
     return jsonify(error=msg), 400
 
 
@@ -141,14 +219,55 @@ class Tx:
         return False
 
 
+def audit(action, detail=""):
+    user = g.user["username"] if getattr(g, "user", None) else ""
+    db().execute("INSERT INTO audit(ts,user,action,detail) VALUES(?,?,?,?)", (now(), user, action, str(detail)[:500]))
+
+
+def log_stock(pid, change, reason, ref=""):
+    db().execute("INSERT INTO stock_log(product_id,change,reason,ref,date) VALUES(?,?,?,?,?)", (pid, change, reason, ref, now()))
+
+
+def party_post(ptype, pid, delta, kind, ref="", note=""):
+    """Change a customer's / supplier's balance and write the matching ledger line.
+    delta > 0: they owe us more (customers) / we owe them more (suppliers)."""
+    delta = r2(delta)
+    if abs(delta) < 0.005:
+        return
+    db().execute("UPDATE %s SET balance=ROUND(balance+?,2) WHERE id=?" % ptype, (delta, pid))
+    db().execute("INSERT INTO ledger(party_type,party_id,date,kind,ref,debit,credit,note) VALUES(?,?,?,?,?,?,?,?)",
+                 (ptype, pid, now(), kind, ref, delta if delta > 0 else 0, -delta if delta < 0 else 0, note))
+
+
+# ---------------------------------------------------------------- schema / migration / seed
 def init_db():
     c = sqlite3.connect(DB_PATH, isolation_level=None)
     c.executescript(SCHEMA)
-    if not c.execute("SELECT 1 FROM users").fetchone():
-        c.execute("INSERT INTO users(username,password_hash) VALUES(?,?)", ("admin", generate_password_hash("admin123")))
-        for k, v in {"shop_name": "My Grocery Store", "shop_address": "Main Market Road", "shop_phone": "",
-                     "shop_gstin": "", "invoice_footer": "Thank you! Visit again."}.items():
-            c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, v))
+    for table, cols in MIGRATE_COLS.items():
+        have = {r[1] for r in c.execute("PRAGMA table_info(%s)" % table)}
+        for name, decl in cols:
+            if name not in have:
+                c.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, name, decl))
+    c.executescript(INDEXES)
+    fresh = not c.execute("SELECT 1 FROM users").fetchone()
+    if fresh:
+        c.execute("INSERT INTO users(username,password_hash,name,role) VALUES(?,?,?,?)",
+                  ("admin", generate_password_hash("admin123"), "Owner", "admin"))
+    for k, v in DEFAULT_SETTINGS.items():
+        c.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (k, v))
+    ts = now()
+    if not c.execute("SELECT 1 FROM settings WHERE key='migrated_v2'").fetchone():
+        # opening ledger lines for balances that existed before the ledger, payment rows for old sales
+        for t in ("customers", "suppliers"):
+            for pid, bal in c.execute("SELECT id,balance FROM %s WHERE ABS(balance)>0.005" % t).fetchall():
+                c.execute("INSERT INTO ledger(party_type,party_id,date,kind,ref,debit,credit,note) VALUES(?,?,?,?,?,?,?,?)",
+                          (t, pid, ts, "Opening balance", "", bal if bal > 0 else 0, -bal if bal < 0 else 0, "Carried forward"))
+        c.execute("""INSERT INTO sale_payments(sale_id,mode,amount)
+                     SELECT id, CASE WHEN payment_mode='credit' THEN 'cash' ELSE payment_mode END, paid FROM sales
+                     WHERE paid>0 AND id NOT IN (SELECT sale_id FROM sale_payments)""")
+        c.execute("UPDATE purchases SET created_at=date||' 00:00:00' WHERE created_at='' OR created_at IS NULL")
+        c.execute("INSERT OR REPLACE INTO settings VALUES('migrated_v2','1')")
+    if fresh:
         seed(c)
     c.close()
 
@@ -158,62 +277,97 @@ def seed(c):
            ("Daily Needs Distributors", "9876500002", "", "Industrial Area", "", 0)]
     for s in sup:
         c.execute("INSERT INTO suppliers(name,phone,email,address,gstin,balance) VALUES(?,?,?,?,?,?)", s)
-    c.execute("INSERT INTO customers(name,phone,address) VALUES('Sample Customer','9999900000','Near Temple')")
-    items = [  # sku, barcode, name, cat, unit, mrp, cost, price, gst, stock, reorder
-        ("RICE5", "8901001", "Basmati Rice 5kg", "Staples", "pack", 620, 520, 580, 5, 40, 10),
-        ("ATTA5", "8901002", "Whole Wheat Atta 5kg", "Staples", "pack", 270, 225, 250, 0, 60, 15),
-        ("SUGAR1", "8901003", "Sugar 1kg", "Staples", "kg", 50, 42, 48, 5, 80, 20),
-        ("SALT1", "8901004", "Iodised Salt 1kg", "Staples", "pack", 28, 21, 26, 0, 70, 20),
-        ("DAL1", "8901005", "Toor Dal 1kg", "Pulses", "kg", 170, 138, 160, 0, 45, 15),
-        ("MOONG1", "8901006", "Moong Dal 1kg", "Pulses", "kg", 140, 112, 130, 0, 30, 10),
-        ("OIL1", "8901007", "Sunflower Oil 1L", "Oils", "l", 160, 135, 150, 5, 50, 15),
-        ("GHEE500", "8901008", "Cow Ghee 500ml", "Dairy", "pack", 340, 285, 320, 12, 25, 8),
-        ("MILK500", "8901009", "Toned Milk 500ml", "Dairy", "pack", 28, 25, 27, 0, 100, 30),
-        ("CURD400", "8901010", "Curd 400g", "Dairy", "pack", 35, 29, 33, 5, 40, 12),
-        ("BUTTER100", "8901011", "Salted Butter 100g", "Dairy", "pack", 58, 50, 56, 12, 35, 10),
-        ("BREAD", "8901012", "Sandwich Bread", "Bakery", "pack", 45, 37, 42, 0, 30, 10),
-        ("TEA250", "8901013", "Tea Powder 250g", "Beverages", "pack", 130, 105, 122, 5, 40, 10),
-        ("COFFEE50", "8901014", "Instant Coffee 50g", "Beverages", "pack", 165, 135, 155, 18, 20, 6),
-        ("BISC", "8901015", "Glucose Biscuits", "Snacks", "pack", 10, 8, 10, 18, 150, 40),
-        ("CHIPS", "8901016", "Potato Chips 52g", "Snacks", "pack", 20, 16, 20, 12, 90, 25),
-        ("NOODLE", "8901017", "Instant Noodles", "Snacks", "pack", 14, 11, 14, 12, 120, 30),
-        ("SOAP", "8901018", "Bath Soap 100g", "Personal Care", "pcs", 45, 36, 42, 18, 60, 20),
-        ("TOOTH", "8901019", "Toothpaste 100g", "Personal Care", "pcs", 75, 60, 70, 18, 45, 15),
-        ("DETER1", "8901020", "Detergent Powder 1kg", "Household", "pack", 120, 95, 112, 18, 35, 10),
-        ("ONION", "", "Onion", "Vegetables", "kg", 40, 28, 36, 0, 60, 20),
-        ("POTATO", "", "Potato", "Vegetables", "kg", 30, 20, 28, 0, 80, 25),
-        ("TOMATO", "", "Tomato", "Vegetables", "kg", 50, 32, 44, 0, 8, 15),
-        ("BANANA", "", "Banana", "Fruits", "kg", 60, 40, 55, 0, 25, 8),
-        ("EGGS6", "8901025", "Eggs (6 pcs)", "Dairy", "pack", 55, 46, 52, 0, 40, 12),
+    c.execute("INSERT INTO customers(name,phone,address,credit_limit) VALUES('Sample Customer','9999900000','Near Temple',5000)")
+    items = [  # sku, barcode, name, cat, unit, mrp, cost, price, gst, stock, reorder, hsn
+        ("RICE5", "8901001", "Basmati Rice 5kg", "Staples", "pack", 620, 520, 580, 5, 40, 10, "1006"),
+        ("ATTA5", "8901002", "Whole Wheat Atta 5kg", "Staples", "pack", 270, 225, 250, 0, 60, 15, "1101"),
+        ("SUGAR1", "8901003", "Sugar 1kg", "Staples", "kg", 50, 42, 48, 5, 80, 20, "1701"),
+        ("SALT1", "8901004", "Iodised Salt 1kg", "Staples", "pack", 28, 21, 26, 0, 70, 20, "2501"),
+        ("DAL1", "8901005", "Toor Dal 1kg", "Pulses", "kg", 170, 138, 160, 0, 45, 15, "0713"),
+        ("MOONG1", "8901006", "Moong Dal 1kg", "Pulses", "kg", 140, 112, 130, 0, 30, 10, "0713"),
+        ("OIL1", "8901007", "Sunflower Oil 1L", "Oils", "l", 160, 135, 150, 5, 50, 15, "1512"),
+        ("GHEE500", "8901008", "Cow Ghee 500ml", "Dairy", "pack", 340, 285, 320, 12, 25, 8, "0405"),
+        ("MILK500", "8901009", "Toned Milk 500ml", "Dairy", "pack", 28, 25, 27, 0, 100, 30, "0401"),
+        ("CURD400", "8901010", "Curd 400g", "Dairy", "pack", 35, 29, 33, 5, 40, 12, "0403"),
+        ("BUTTER100", "8901011", "Salted Butter 100g", "Dairy", "pack", 58, 50, 56, 12, 35, 10, "0405"),
+        ("BREAD", "8901012", "Sandwich Bread", "Bakery", "pack", 45, 37, 42, 0, 30, 10, "1905"),
+        ("TEA250", "8901013", "Tea Powder 250g", "Beverages", "pack", 130, 105, 122, 5, 40, 10, "0902"),
+        ("COFFEE50", "8901014", "Instant Coffee 50g", "Beverages", "pack", 165, 135, 155, 18, 20, 6, "2101"),
+        ("BISC", "8901015", "Glucose Biscuits", "Snacks", "pack", 10, 8, 10, 18, 150, 40, "1905"),
+        ("CHIPS", "8901016", "Potato Chips 52g", "Snacks", "pack", 20, 16, 20, 12, 90, 25, "2005"),
+        ("NOODLE", "8901017", "Instant Noodles", "Snacks", "pack", 14, 11, 14, 12, 120, 30, "1902"),
+        ("SOAP", "8901018", "Bath Soap 100g", "Personal Care", "pcs", 45, 36, 42, 18, 60, 20, "3401"),
+        ("TOOTH", "8901019", "Toothpaste 100g", "Personal Care", "pcs", 75, 60, 70, 18, 45, 15, "3306"),
+        ("DETER1", "8901020", "Detergent Powder 1kg", "Household", "pack", 120, 95, 112, 18, 35, 10, "3402"),
+        ("ONION", "", "Onion", "Vegetables", "kg", 40, 28, 36, 0, 60, 20, "0703"),
+        ("POTATO", "", "Potato", "Vegetables", "kg", 30, 20, 28, 0, 80, 25, "0701"),
+        ("TOMATO", "", "Tomato", "Vegetables", "kg", 50, 32, 44, 0, 8, 15, "0702"),
+        ("BANANA", "", "Banana", "Fruits", "kg", 60, 40, 55, 0, 25, 8, "0803"),
+        ("EGGS6", "8901025", "Eggs (6 pcs)", "Dairy", "pack", 55, 46, 52, 0, 40, 12, "0407"),
     ]
     ts = now()
-    for sku, bc, name, cat, unit, mrp, cost, price, gst, stock, reorder in items:
-        cur = c.execute("INSERT INTO products(sku,barcode,name,category,unit,mrp,cost,price,gst,stock,reorder) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                        (sku, bc, name, cat, unit, mrp, cost, price, gst, stock, reorder))
+    for sku, bc, name, cat, unit, mrp, cost, price, gst, stock, reorder, hsn in items:
+        cur = c.execute("INSERT INTO products(sku,barcode,name,category,unit,mrp,cost,price,gst,stock,reorder,hsn) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (sku, bc, name, cat, unit, mrp, cost, price, gst, stock, reorder, hsn))
         c.execute("INSERT INTO stock_log(product_id,change,reason,ref,date) VALUES(?,?,?,?,?)",
                   (cur.lastrowid, stock, "Opening stock", "", ts))
 
 
-# ---------------------------------------------------------------- auth
+# ---------------------------------------------------------------- auth & roles
+# what a cashier may do; managers may do everything except ADMIN_ONLY; admins everything
+CASHIER_RULES = [
+    ("GET", r"^/api/(me|products|settings|customers|customers/\d+/(statement|payments)|sales|sales/\d+|register|holds)$"),
+    ("POST", r"^/api/(logout|change-password|customers|customers/\d+/payment|sales|holds|register/(open|close))$"),
+    ("DELETE", r"^/api/holds/\d+$"),
+    ("GET", r"^/(invoice|print/(invoice|credit-note))/"),
+]
+ADMIN_ONLY = [("*", r"^/api/(users|backup|audit)"), ("PUT", r"^/api/settings$")]
+PUBLIC = ("/api/login", "/api/health")
+
+
+def _match(rules, method, path):
+    return any((m == "*" or m == method) and re.search(p, path) for m, p in rules)
+
+
 @app.before_request
 def guard():
     p = request.path
-    if p.startswith("/api/") and p != "/api/login" and "uid" not in session:
-        return jsonify(error="Login required"), 401
-    if p.startswith("/invoice/") and "uid" not in session:
+    protected = p.startswith("/api/") or p.startswith("/invoice/") or p.startswith("/print/")
+    if not protected or p in PUBLIC:
+        return
+    u = one("SELECT id,username,name,role,active FROM users WHERE id=?", (session.get("uid"),)) if "uid" in session else None
+    if not u or not u["active"]:
+        session.clear()
+        if p.startswith("/api/"):
+            return jsonify(error="Login required"), 401
         return "Login required. Open the app and sign in first.", 401
+    g.user = u
+    rank = ROLES.get(u["role"], 1)
+    if rank >= 3:
+        return
+    if _match(ADMIN_ONLY, request.method, p) or (rank < 2 and not _match(CASHIER_RULES, request.method, p)):
+        if p.startswith("/api/"):
+            return jsonify(error="You do not have permission for this (role: %s)" % u["role"]), 403
+        return "Not allowed for your role.", 403
+
+
+@app.get("/api/health")
+def health():
+    return jsonify(ok=True)
 
 
 @app.post("/api/login")
 def login():
-    d = request.get_json(silent=True) or {}
+    d = body()
     u = one("SELECT * FROM users WHERE username=?", (str(d.get("username", "")).strip(),))
-    if not u or not check_password_hash(u["password_hash"], str(d.get("password", ""))):
+    if not u or not u["active"] or not check_password_hash(u["password_hash"], str(d.get("password", ""))):
         raise ApiError("Wrong username or password", 401)
+    session.clear()
     session["uid"] = u["id"]
-    session["user"] = u["username"]
     session.permanent = True
-    return jsonify(user=u["username"])
+    g.user = u
+    audit("Login")
+    return jsonify(user=u["username"], role=u["role"], name=u["name"])
 
 
 @app.post("/api/logout")
@@ -224,18 +378,19 @@ def logout():
 
 @app.get("/api/me")
 def me():
-    return jsonify(user=session.get("user"))
+    return jsonify(user=g.user["username"], role=g.user["role"], name=g.user["name"], id=g.user["id"])
 
 
 @app.post("/api/change-password")
 def change_password():
-    d = request.get_json(silent=True) or {}
-    u = one("SELECT * FROM users WHERE id=?", (session["uid"],))
+    d = body()
+    u = one("SELECT * FROM users WHERE id=?", (uid(),))
     if not check_password_hash(u["password_hash"], str(d.get("old", ""))):
         raise ApiError("Current password is wrong")
     if len(str(d.get("new", ""))) < 6:
         raise ApiError("New password must be at least 6 characters")
     db().execute("UPDATE users SET password_hash=? WHERE id=?", (generate_password_hash(d["new"]), u["id"]))
+    audit("Password changed")
     return jsonify(ok=True)
 
 
@@ -244,18 +399,97 @@ def index():
     return send_from_directory(app.static_folder, "index.html")
 
 
+# ---------------------------------------------------------------- users (admin)
+@app.get("/api/users")
+def users_list():
+    return jsonify(rows("SELECT id,username,name,role,active FROM users ORDER BY id"))
+
+
+def _admins_left(excluding):
+    return val("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND id<>?", (excluding,))
+
+
+@app.post("/api/users")
+def users_create():
+    d = body()
+    username = str(d.get("username", "")).strip()
+    role = str(d.get("role", "cashier"))
+    if not re.match(r"^[A-Za-z0-9_.-]{3,30}$", username):
+        raise ApiError("Username: 3-30 letters, digits, . _ -")
+    if role not in ROLES:
+        raise ApiError("Invalid role")
+    if len(str(d.get("password", ""))) < 6:
+        raise ApiError("Password must be at least 6 characters")
+    cur = db().execute("INSERT INTO users(username,password_hash,name,role) VALUES(?,?,?,?)",
+                       (username, generate_password_hash(str(d["password"])), str(d.get("name", "")).strip(), role))
+    audit("User created", "%s (%s)" % (username, role))
+    return jsonify(one("SELECT id,username,name,role,active FROM users WHERE id=?", (cur.lastrowid,))), 201
+
+
+@app.put("/api/users/<int:i>")
+def users_update(i):
+    d = body()
+    u = one("SELECT * FROM users WHERE id=?", (i,))
+    if not u:
+        raise ApiError("User not found", 404)
+    role = str(d.get("role", u["role"]))
+    active = 1 if str(d.get("active", u["active"])) in ("1", "true", "True") else 0
+    if role not in ROLES:
+        raise ApiError("Invalid role")
+    if i == uid() and (not active or role != "admin"):
+        raise ApiError("You cannot deactivate or demote yourself")
+    if u["role"] == "admin" and (role != "admin" or not active) and not _admins_left(i):
+        raise ApiError("At least one active admin is required")
+    db().execute("UPDATE users SET name=?, role=?, active=? WHERE id=?", (str(d.get("name", u["name"])).strip(), role, active, i))
+    if d.get("password"):
+        if len(str(d["password"])) < 6:
+            raise ApiError("Password must be at least 6 characters")
+        db().execute("UPDATE users SET password_hash=? WHERE id=?", (generate_password_hash(str(d["password"])), i))
+    audit("User updated", "%s role=%s active=%s%s" % (u["username"], role, active, " (password reset)" if d.get("password") else ""))
+    return jsonify(one("SELECT id,username,name,role,active FROM users WHERE id=?", (i,)))
+
+
+@app.get("/api/audit")
+def audit_list():
+    q = request.args.get("q", "").strip()
+    sql, args = "SELECT * FROM audit", []
+    if q:
+        sql += " WHERE user LIKE ? OR action LIKE ? OR detail LIKE ?"
+        args = ["%" + q + "%"] * 3
+    return jsonify(rows(sql + " ORDER BY id DESC LIMIT 500", args))
+
+
+@app.get("/api/backup")
+def backup():
+    fd, path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    dst = sqlite3.connect(path)
+    db().backup(dst)
+    dst.close()
+    audit("Backup downloaded")
+    resp = send_file(path, as_attachment=True, download_name="grocery-backup-%s.db" % datetime.now().strftime("%Y%m%d-%H%M"))
+    resp.call_on_close(lambda: os.path.exists(path) and os.remove(path))
+    return resp
+
+
 # ---------------------------------------------------------------- settings
 @app.get("/api/settings")
 def get_settings():
-    return jsonify({r["key"]: r["value"] for r in rows("SELECT * FROM settings")})
+    s = cfg()
+    s.pop("migrated_v2", None)
+    return jsonify(s)
 
 
 @app.put("/api/settings")
 def put_settings():
-    d = request.get_json(silent=True) or {}
-    for k in ("shop_name", "shop_address", "shop_phone", "shop_gstin", "invoice_footer"):
+    d = body()
+    for k in SETTING_KEYS:
         if k in d:
-            db().execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, str(d[k])))
+            v = str(d[k])
+            if k in ("loyalty_earn_per", "loyalty_point_value") and num(v) < 0:
+                raise ApiError("Loyalty values cannot be negative")
+            db().execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, v))
+    audit("Settings updated")
     return get_settings()
 
 
@@ -270,10 +504,25 @@ def product_payload(d):
         raise ApiError("Prices cannot be negative")
     if not 0 <= gst <= 100:
         raise ApiError("GST % must be between 0 and 100")
-    return dict(name=name, sku=str(d.get("sku", "")).strip() or None, barcode=str(d.get("barcode", "")).strip(),
-                category=str(d.get("category", "")).strip(), unit=str(d.get("unit", "pcs")).strip() or "pcs",
+    return dict(name=name, sku=str(d.get("sku", "") or "").strip() or None, barcode=str(d.get("barcode", "") or "").strip(),
+                category=str(d.get("category", "") or "").strip(), unit=str(d.get("unit", "pcs") or "").strip() or "pcs",
                 mrp=mrp, cost=cost, price=price, gst=gst, reorder=num(d.get("reorder")),
-                expiry=str(d.get("expiry", "") or "").strip())
+                expiry=str(d.get("expiry", "") or "").strip(), hsn=str(d.get("hsn", "") or "").strip(),
+                brand=str(d.get("brand", "") or "").strip())
+
+
+PCOLS = ["sku", "barcode", "name", "category", "unit", "mrp", "cost", "price", "gst", "reorder", "expiry", "hsn", "brand"]
+
+
+def _product_insert(p, stock):
+    cur = db().execute("INSERT INTO products(%s,stock) VALUES(%s)" % (",".join(PCOLS), ",".join("?" * (len(PCOLS) + 1))),
+                       [p[c] for c in PCOLS] + [stock])
+    pid = cur.lastrowid
+    if not p["sku"]:
+        db().execute("UPDATE products SET sku=? WHERE id=?", ("P%05d" % pid, pid))
+    if stock:
+        log_stock(pid, stock, "Opening stock")
+    return pid
 
 
 @app.get("/api/products")
@@ -281,8 +530,8 @@ def products_list():
     q = request.args.get("q", "").strip()
     sql, args = "SELECT * FROM products WHERE active=1", []
     if q:
-        sql += " AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR category LIKE ?)"
-        args += ["%" + q + "%"] * 4
+        sql += " AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ? OR category LIKE ? OR brand LIKE ?)"
+        args += ["%" + q + "%"] * 5
     if request.args.get("low"):
         sql += " AND stock <= reorder"
     return jsonify(rows(sql + " ORDER BY name", args))
@@ -290,42 +539,72 @@ def products_list():
 
 @app.post("/api/products")
 def products_create():
-    p = product_payload(request.get_json(silent=True) or {})
-    stock = num((request.get_json(silent=True) or {}).get("stock"))
+    d = body()
+    p = product_payload(d)
+    stock = num(d.get("stock"))
+    if stock < 0:
+        raise ApiError("Opening stock cannot be negative")
     with Tx():
-        cur = db().execute(
-            "INSERT INTO products(sku,barcode,name,category,unit,mrp,cost,price,gst,stock,reorder,expiry) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (p["sku"], p["barcode"], p["name"], p["category"], p["unit"], p["mrp"], p["cost"], p["price"], p["gst"], stock, p["reorder"], p["expiry"]))
-        pid = cur.lastrowid
-        if not p["sku"]:
-            db().execute("UPDATE products SET sku=? WHERE id=?", ("P%05d" % pid, pid))
-        if stock:
-            db().execute("INSERT INTO stock_log(product_id,change,reason,ref,date) VALUES(?,?,?,?,?)", (pid, stock, "Opening stock", "", now()))
+        pid = _product_insert(p, stock)
+        audit("Product created", p["name"])
     return jsonify(one("SELECT * FROM products WHERE id=?", (pid,))), 201
 
 
 @app.put("/api/products/<int:pid>")
 def products_update(pid):
-    if not one("SELECT id FROM products WHERE id=? AND active=1", (pid,)):
+    old = one("SELECT * FROM products WHERE id=? AND active=1", (pid,))
+    if not old:
         raise ApiError("Product not found", 404)
-    p = product_payload(request.get_json(silent=True) or {})
+    p = product_payload(body())
     if not p["sku"]:
         p["sku"] = "P%05d" % pid
-    db().execute("UPDATE products SET sku=?,barcode=?,name=?,category=?,unit=?,mrp=?,cost=?,price=?,gst=?,reorder=?,expiry=? WHERE id=?",
-                 (p["sku"], p["barcode"], p["name"], p["category"], p["unit"], p["mrp"], p["cost"], p["price"], p["gst"], p["reorder"], p["expiry"], pid))
+    db().execute("UPDATE products SET %s WHERE id=?" % ",".join(c + "=?" for c in PCOLS), [p[c] for c in PCOLS] + [pid])
+    changes = ["%s %s→%s" % (k, old[k], p[k]) for k in ("price", "cost", "mrp", "gst") if abs(num(old[k]) - p[k]) > 1e-9]
+    audit("Product updated", p["name"] + (": " + ", ".join(changes) if changes else ""))
     return jsonify(one("SELECT * FROM products WHERE id=?", (pid,)))
 
 
 @app.delete("/api/products/<int:pid>")
 def products_delete(pid):
+    p = one("SELECT name FROM products WHERE id=?", (pid,))
     # soft delete keeps old invoices/purchases intact; free the SKU so it can be reused
     db().execute("UPDATE products SET active=0, sku=sku||'~del'||id WHERE id=?", (pid,))
+    audit("Product deleted", p["name"] if p else pid)
     return jsonify(ok=True)
+
+
+@app.post("/api/products/import")
+def products_import():
+    """Upsert by SKU. New products get the 'stock' column as opening stock; existing products keep their stock."""
+    data = body().get("rows") or []
+    if not data:
+        raise ApiError("No rows to import")
+    created = updated = 0
+    errors = []
+    with Tx():
+        for n, r in enumerate(data, start=2):
+            try:
+                r = {str(k).strip().lower(): v for k, v in r.items()}
+                p = product_payload(r)
+                ex = one("SELECT id FROM products WHERE sku=? AND active=1", (p["sku"],)) if p["sku"] else None
+                if ex:
+                    db().execute("UPDATE products SET %s WHERE id=?" % ",".join(c + "=?" for c in PCOLS), [p[c] for c in PCOLS] + [ex["id"]])
+                    updated += 1
+                else:
+                    stock = num(r.get("stock"))
+                    if stock < 0:
+                        raise ApiError("negative stock")
+                    _product_insert(p, stock)
+                    created += 1
+            except (ApiError, sqlite3.IntegrityError) as e:
+                errors.append("Row %d: %s" % (n, getattr(e, "msg", "duplicate SKU")))
+        audit("Products imported", "%d created, %d updated, %d errors" % (created, updated, len(errors)))
+    return jsonify(created=created, updated=updated, errors=errors[:50])
 
 
 @app.post("/api/stock/adjust")
 def stock_adjust():
-    d = request.get_json(silent=True) or {}
+    d = body()
     change = num(d.get("change"))
     if change == 0:
         raise ApiError("Change cannot be zero")
@@ -336,20 +615,54 @@ def stock_adjust():
         if p["stock"] + change < 0:
             raise ApiError("Stock cannot go below zero (have %g)" % p["stock"])
         db().execute("UPDATE products SET stock=stock+? WHERE id=?", (change, p["id"]))
-        db().execute("INSERT INTO stock_log(product_id,change,reason,ref,date) VALUES(?,?,?,?,?)",
-                     (p["id"], change, str(d.get("reason") or "Adjustment"), "", now()))
+        log_stock(p["id"], change, str(d.get("reason") or "Adjustment"))
+        audit("Stock adjusted", "%s %+g (%s)" % (p["name"], change, d.get("reason") or "Adjustment"))
     return jsonify(one("SELECT * FROM products WHERE id=?", (p["id"],)))
+
+
+@app.post("/api/stock/take")
+def stock_take():
+    """Physical stock count: set stock to the counted quantity and log the difference."""
+    counts = body().get("counts") or []
+    changed = 0
+    with Tx():
+        for c in counts:
+            if c.get("counted") in (None, ""):
+                continue
+            counted = num(c.get("counted"))
+            if counted < 0:
+                raise ApiError("Counted quantity cannot be negative")
+            p = one("SELECT * FROM products WHERE id=? AND active=1", (c.get("product_id"),))
+            if not p:
+                continue
+            diff = round(counted - p["stock"], 3)
+            if abs(diff) > 1e-9:
+                db().execute("UPDATE products SET stock=? WHERE id=?", (counted, p["id"]))
+                log_stock(p["id"], diff, "Stock take", "Count %s" % today())
+                changed += 1
+        audit("Stock take", "%d products corrected" % changed)
+    return jsonify(changed=changed)
 
 
 @app.get("/api/stock/log")
 def stock_log():
-    return jsonify(rows("""SELECT l.*, p.name FROM stock_log l LEFT JOIN products p ON p.id=l.product_id
-                           ORDER BY l.id DESC LIMIT 300"""))
+    sql = "SELECT l.*, p.name FROM stock_log l LEFT JOIN products p ON p.id=l.product_id WHERE 1=1"
+    args = []
+    if request.args.get("product_id"):
+        sql += " AND l.product_id=?"
+        args.append(request.args["product_id"])
+    return jsonify(rows(sql + " ORDER BY l.id DESC LIMIT 500", args))
 
 
 # ---------------------------------------------------------------- suppliers & customers
-def party_routes(table, extra):
+PARTY_EXTRA = {"suppliers": [("email", str), ("gstin", str)],
+               "customers": [("email", str), ("gstin", str), ("credit_limit", float)]}
+
+
+def party_routes(table):
     base = "/api/" + table
+    extra = PARTY_EXTRA[table]
+    singular = table[:-1]
 
     def lst():
         q = request.args.get("q", "").strip()
@@ -360,76 +673,110 @@ def party_routes(table, extra):
         return jsonify(rows(sql + " ORDER BY name", args))
 
     def payload():
-        d = request.get_json(silent=True) or {}
+        d = body()
         name = str(d.get("name", "")).strip()
         if not name:
             raise ApiError("Name is required")
-        return d, name
+        vals = {"name": name, "phone": str(d.get("phone", "") or "").strip(), "address": str(d.get("address", "") or "").strip()}
+        for c, t in extra:
+            vals[c] = num(d.get(c)) if t is float else str(d.get(c, "") or "").strip()
+            if t is float and vals[c] < 0:
+                raise ApiError("%s cannot be negative" % c.replace("_", " ").title())
+        return d, vals
 
     def create():
-        d, name = payload()
-        cols = ["name", "phone", "address"] + extra
-        cur = db().execute("INSERT INTO %s(%s) VALUES(%s)" % (table, ",".join(cols), ",".join("?" * len(cols))),
-                           [name] + [str(d.get(c, "")).strip() for c in cols[1:]])
+        d, v = payload()
+        opening = r2(num(d.get("opening")))
+        with Tx():
+            cur = db().execute("INSERT INTO %s(%s) VALUES(%s)" % (table, ",".join(v), ",".join("?" * len(v))), list(v.values()))
+            if opening:
+                party_post(table, cur.lastrowid, opening, "Opening balance")
+            audit(singular.title() + " created", v["name"])
         return jsonify(one("SELECT * FROM %s WHERE id=?" % table, (cur.lastrowid,))), 201
 
     def update(i):
-        d, name = payload()
-        cols = ["name", "phone", "address"] + extra
-        db().execute("UPDATE %s SET %s WHERE id=?" % (table, ",".join(c + "=?" for c in cols)),
-                     [name] + [str(d.get(c, "")).strip() for c in cols[1:]] + [i])
+        _, v = payload()
+        db().execute("UPDATE %s SET %s WHERE id=?" % (table, ",".join(c + "=?" for c in v)), list(v.values()) + [i])
         return jsonify(one("SELECT * FROM %s WHERE id=?" % table, (i,)))
 
     def delete(i):
-        p = one("SELECT balance FROM %s WHERE id=?" % table, (i,))
+        p = one("SELECT name,balance FROM %s WHERE id=?" % table, (i,))
         if p and abs(p["balance"]) > 0.005:
             raise ApiError("Cannot delete: outstanding balance of %.2f" % p["balance"])
         db().execute("UPDATE %s SET active=0 WHERE id=?" % table, (i,))
+        audit(singular.title() + " deleted", p["name"] if p else i)
         return jsonify(ok=True)
 
     def pay(i):
-        d = request.get_json(silent=True) or {}
+        d = body()
         amt = r2(num(d.get("amount")))
+        mode = str(d.get("mode") or "cash")
         if amt <= 0:
             raise ApiError("Amount must be positive")
+        if mode not in ("cash", "upi", "card", "bank"):
+            raise ApiError("Invalid payment mode")
         with Tx():
             p = one("SELECT * FROM %s WHERE id=?" % table, (i,))
             if not p:
                 raise ApiError("Not found", 404)
             if amt > p["balance"] + 0.005:
                 raise ApiError("Amount exceeds outstanding balance of %.2f" % p["balance"])
-            db().execute("UPDATE %s SET balance=ROUND(balance-?,2) WHERE id=?" % table, (amt, i))
-            db().execute("INSERT INTO payments(party_type,party_id,amount,mode,date,note) VALUES(?,?,?,?,?,?)",
-                         (table, i, amt, str(d.get("mode") or "cash"), now(), str(d.get("note") or "")))
+            cur = db().execute("INSERT INTO payments(party_type,party_id,amount,mode,date,note,user_id) VALUES(?,?,?,?,?,?,?)",
+                               (table, i, amt, mode, now(), str(d.get("note") or ""), uid()))
+            party_post(table, i, -amt, "Payment " + ("received" if table == "customers" else "made"),
+                       "PAY-%d" % cur.lastrowid, "%s %s" % (mode.upper(), d.get("note") or ""))
+            audit("Payment " + ("received from " if table == "customers" else "made to ") + p["name"], "%.2f %s" % (amt, mode))
         return jsonify(one("SELECT * FROM %s WHERE id=?" % table, (i,)))
 
-    def ledger(i):
+    def payments_list(i):
         return jsonify(rows("SELECT * FROM payments WHERE party_type=? AND party_id=? ORDER BY id DESC", (table, i)))
+
+    def statement(i):
+        p = one("SELECT * FROM %s WHERE id=?" % table, (i,))
+        if not p:
+            raise ApiError("Not found", 404)
+        out, bal = [], 0.0
+        for r in rows("SELECT * FROM ledger WHERE party_type=? AND party_id=? ORDER BY id", (table, i)):
+            bal = r2(bal + r["debit"] - r["credit"])
+            r["balance"] = bal
+            out.append(r)
+        return jsonify(party=p, entries=out[::-1])
 
     app.add_url_rule(base, table + "_list", lst, methods=["GET"])
     app.add_url_rule(base, table + "_create", create, methods=["POST"])
     app.add_url_rule(base + "/<int:i>", table + "_update", update, methods=["PUT"])
     app.add_url_rule(base + "/<int:i>", table + "_delete", delete, methods=["DELETE"])
     app.add_url_rule(base + "/<int:i>/payment", table + "_pay", pay, methods=["POST"])
-    app.add_url_rule(base + "/<int:i>/payments", table + "_ledger", ledger, methods=["GET"])
+    app.add_url_rule(base + "/<int:i>/payments", table + "_payments", payments_list, methods=["GET"])
+    app.add_url_rule(base + "/<int:i>/statement", table + "_statement", statement, methods=["GET"])
 
 
-party_routes("suppliers", ["email", "gstin"])
-party_routes("customers", [])
+party_routes("suppliers")
+party_routes("customers")
 
 
 # ---------------------------------------------------------------- purchases
 @app.post("/api/purchases")
 def purchase_create():
-    d = request.get_json(silent=True) or {}
+    d = body()
     items = d.get("items") or []
     if not items:
         raise ApiError("Add at least one item")
     paid = r2(num(d.get("paid")))
+    paid_mode = str(d.get("paid_mode") or "cash")
+    if paid_mode not in ("cash", "upi", "card", "bank"):
+        raise ApiError("Invalid payment mode")
     with Tx():
         sup = one("SELECT * FROM suppliers WHERE id=? AND active=1", (d.get("supplier_id"),))
         if not sup:
             raise ApiError("Select a supplier")
+        po = None
+        if d.get("po_id"):
+            po = one("SELECT * FROM purchase_orders WHERE id=?", (d["po_id"],))
+            if not po or po["status"] != "open":
+                raise ApiError("Purchase order is not open")
+            if po["supplier_id"] != sup["id"]:
+                raise ApiError("Purchase order belongs to a different supplier")
         lines, total = [], 0.0
         for it in items:
             p = one("SELECT * FROM products WHERE id=? AND active=1", (it.get("product_id"),))
@@ -438,28 +785,36 @@ def purchase_create():
                 raise ApiError("Product not found")
             if qty <= 0 or cost < 0:
                 raise ApiError("Invalid qty/cost for %s" % p["name"])
-            lines.append((p, qty, cost, str(it.get("expiry") or "")))
+            price = num(it.get("price"), None)
+            mrp = num(it.get("mrp"), None)
+            if (price is not None and price < 0) or (mrp is not None and mrp < 0):
+                raise ApiError("Invalid price for %s" % p["name"])
+            lines.append((p, qty, cost, str(it.get("expiry") or ""), price, mrp))
             total += qty * cost
         total = r2(total)
         if paid < 0 or paid > total + 0.005:
             raise ApiError("Paid amount must be between 0 and the bill total (%.2f)" % total)
-        cur = db().execute("INSERT INTO purchases(bill_no,supplier_id,date,total,paid,note) VALUES(?,?,?,?,?,?)",
-                           (str(d.get("bill_no") or ""), sup["id"], str(d.get("date") or today()), total, paid, str(d.get("note") or "")))
+        cur = db().execute("INSERT INTO purchases(bill_no,supplier_id,date,total,paid,note,paid_mode,po_id,user_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                           (str(d.get("bill_no") or ""), sup["id"], str(d.get("date") or today()), total, paid,
+                            str(d.get("note") or ""), paid_mode, po["id"] if po else None, uid(), now()))
         pid = cur.lastrowid
-        for p, qty, cost, exp in lines:
+        for p, qty, cost, exp, price, mrp in lines:
             db().execute("INSERT INTO purchase_items(purchase_id,product_id,qty,cost,expiry) VALUES(?,?,?,?,?)", (pid, p["id"], qty, cost, exp))
-            db().execute("UPDATE products SET stock=stock+?, cost=?, expiry=CASE WHEN ?<>'' THEN ? ELSE expiry END WHERE id=?",
-                         (qty, cost, exp, exp, p["id"]))
-            db().execute("INSERT INTO stock_log(product_id,change,reason,ref,date) VALUES(?,?,?,?,?)",
-                         (p["id"], qty, "Purchase", "PUR-%d" % pid, now()))
-        db().execute("UPDATE suppliers SET balance=ROUND(balance+?,2) WHERE id=?", (total - paid, sup["id"]))
+            db().execute("""UPDATE products SET stock=stock+?, cost=?, expiry=CASE WHEN ?<>'' THEN ? ELSE expiry END,
+                            price=COALESCE(?,price), mrp=COALESCE(?,mrp) WHERE id=?""",
+                         (qty, cost, exp, exp, price, mrp, p["id"]))
+            log_stock(p["id"], qty, "Purchase", "PUR-%d" % pid)
+        party_post("suppliers", sup["id"], total - paid, "Purchase", "PUR-%d" % pid, str(d.get("bill_no") or ""))
+        if po:
+            db().execute("UPDATE purchase_orders SET status='received', purchase_id=? WHERE id=?", (pid, po["id"]))
+        audit("Purchase recorded", "PUR-%d %s %.2f" % (pid, sup["name"], total))
     return jsonify(id=pid, total=total), 201
 
 
 @app.get("/api/purchases")
 def purchase_list():
     return jsonify(rows("""SELECT pu.*, s.name AS supplier FROM purchases pu LEFT JOIN suppliers s ON s.id=pu.supplier_id
-                           ORDER BY pu.id DESC LIMIT 300"""))
+                           ORDER BY pu.id DESC LIMIT 500"""))
 
 
 @app.get("/api/purchases/<int:i>")
@@ -467,32 +822,162 @@ def purchase_get(i):
     p = one("SELECT pu.*, s.name AS supplier FROM purchases pu LEFT JOIN suppliers s ON s.id=pu.supplier_id WHERE pu.id=?", (i,))
     if not p:
         raise ApiError("Not found", 404)
-    p["items"] = rows("SELECT i.*, pr.name FROM purchase_items i LEFT JOIN products pr ON pr.id=i.product_id WHERE purchase_id=?", (i,))
+    p["items"] = rows("SELECT i.*, pr.name, pr.unit FROM purchase_items i LEFT JOIN products pr ON pr.id=i.product_id WHERE purchase_id=?", (i,))
     return jsonify(p)
 
 
+# ---------------------------------------------------------------- purchase returns (debit notes)
+@app.post("/api/purchase-returns")
+def preturn_create():
+    d = body()
+    items = d.get("items") or []
+    mode = str(d.get("refund_mode") or "adjust")
+    if mode not in ("adjust", "cash", "upi", "bank"):
+        raise ApiError("Invalid refund mode")
+    with Tx():
+        sup = one("SELECT * FROM suppliers WHERE id=? AND active=1", (d.get("supplier_id"),))
+        if not sup:
+            raise ApiError("Select a supplier")
+        lines, total = [], 0.0
+        for it in items:
+            qty = num(it.get("qty"))
+            if qty <= 0:
+                continue
+            p = one("SELECT * FROM products WHERE id=? AND active=1", (it.get("product_id"),))
+            if not p:
+                raise ApiError("Product not found")
+            cost = num(it.get("cost"), p["cost"])
+            if cost < 0:
+                raise ApiError("Invalid cost")
+            if qty > p["stock"] + 1e-9:
+                raise ApiError("Only %g %s of %s in stock" % (p["stock"], p["unit"], p["name"]))
+            lines.append((p, qty, cost))
+            total += qty * cost
+        if not lines:
+            raise ApiError("Add at least one item")
+        total = r2(total)
+        cur = db().execute("INSERT INTO purchase_returns(dn_no,supplier_id,purchase_id,date,amount,refund_mode,note,user_id) VALUES('',?,?,?,?,?,?,?)",
+                           (sup["id"], d.get("purchase_id") or None, now(), total, mode, str(d.get("note") or ""), uid()))
+        rid = cur.lastrowid
+        dn = "DN-%05d" % rid
+        db().execute("UPDATE purchase_returns SET dn_no=? WHERE id=?", (dn, rid))
+        for p, qty, cost in lines:
+            db().execute("INSERT INTO purchase_return_items(return_id,product_id,qty,cost) VALUES(?,?,?,?)", (rid, p["id"], qty, cost))
+            db().execute("UPDATE products SET stock=stock-? WHERE id=?", (qty, p["id"]))
+            log_stock(p["id"], -qty, "Returned to supplier", dn)
+        if mode == "adjust":
+            party_post("suppliers", sup["id"], -total, "Purchase return", dn, str(d.get("note") or ""))
+        audit("Purchase return", "%s %s %.2f (%s)" % (dn, sup["name"], total, mode))
+    return jsonify(id=rid, dn_no=dn, amount=total), 201
+
+
+@app.get("/api/purchase-returns")
+def preturn_list():
+    return jsonify(rows("""SELECT r.*, s.name supplier FROM purchase_returns r LEFT JOIN suppliers s ON s.id=r.supplier_id
+                           ORDER BY r.id DESC LIMIT 300"""))
+
+
+# ---------------------------------------------------------------- purchase orders
+@app.get("/api/po")
+def po_list():
+    return jsonify(rows("""SELECT o.*, s.name supplier, (SELECT COUNT(*) FROM po_items WHERE po_id=o.id) lines
+                           FROM purchase_orders o LEFT JOIN suppliers s ON s.id=o.supplier_id ORDER BY o.id DESC LIMIT 300"""))
+
+
+def load_po(i):
+    o = one("""SELECT o.*, s.name supplier, s.phone supplier_phone, s.address supplier_address, s.gstin supplier_gstin
+               FROM purchase_orders o LEFT JOIN suppliers s ON s.id=o.supplier_id WHERE o.id=?""", (i,))
+    if not o:
+        raise ApiError("Purchase order not found", 404)
+    o["items"] = rows("SELECT i.*, p.name, p.unit, p.sku FROM po_items i LEFT JOIN products p ON p.id=i.product_id WHERE po_id=?", (i,))
+    return o
+
+
+@app.get("/api/po/<int:i>")
+def po_get(i):
+    return jsonify(load_po(i))
+
+
+@app.post("/api/po")
+def po_create():
+    d = body()
+    with Tx():
+        sup = one("SELECT * FROM suppliers WHERE id=? AND active=1", (d.get("supplier_id"),))
+        if not sup:
+            raise ApiError("Select a supplier")
+        lines, total = [], 0.0
+        for it in d.get("items") or []:
+            qty, cost = num(it.get("qty")), num(it.get("cost"))
+            if qty <= 0:
+                continue
+            p = one("SELECT id,name FROM products WHERE id=? AND active=1", (it.get("product_id"),))
+            if not p or cost < 0:
+                raise ApiError("Invalid line")
+            lines.append((p["id"], qty, cost))
+            total += qty * cost
+        if not lines:
+            raise ApiError("Add at least one item")
+        cur = db().execute("INSERT INTO purchase_orders(supplier_id,date,expected,note,total,user_id) VALUES(?,?,?,?,?,?)",
+                           (sup["id"], today(), str(d.get("expected") or ""), str(d.get("note") or ""), r2(total), uid()))
+        for pid, qty, cost in lines:
+            db().execute("INSERT INTO po_items(po_id,product_id,qty,cost) VALUES(?,?,?,?)", (cur.lastrowid, pid, qty, cost))
+        audit("Purchase order created", "PO-%d %s" % (cur.lastrowid, sup["name"]))
+    return jsonify(id=cur.lastrowid), 201
+
+
+@app.post("/api/po/<int:i>/cancel")
+def po_cancel(i):
+    o = one("SELECT * FROM purchase_orders WHERE id=?", (i,))
+    if not o or o["status"] != "open":
+        raise ApiError("Only open orders can be cancelled")
+    db().execute("UPDATE purchase_orders SET status='cancelled' WHERE id=?", (i,))
+    audit("Purchase order cancelled", "PO-%d" % i)
+    return jsonify(ok=True)
+
+
+@app.get("/api/po/suggest")
+def po_suggest():
+    """Low-stock items with a suggested order quantity (top up to twice the reorder level)."""
+    out = []
+    for p in rows("SELECT id,name,unit,stock,reorder,cost FROM products WHERE active=1 AND stock<=reorder ORDER BY name"):
+        p["suggested"] = max(round(p["reorder"] * 2 - p["stock"], 3), 1)
+        out.append(p)
+    return jsonify(out)
+
+
 # ---------------------------------------------------------------- sales / POS
+def round_half_up(x):
+    return math.floor(x + 0.5 + 1e-9)
+
+
 @app.post("/api/sales")
 def sale_create():
-    d = request.get_json(silent=True) or {}
+    d = body()
     items = d.get("items") or []
     if not items:
         raise ApiError("Cart is empty")
     mode = str(d.get("payment_mode") or "cash").lower()
-    if mode not in ("cash", "upi", "card", "credit"):
+    if mode not in ("cash", "upi", "card", "credit", "split"):
         raise ApiError("Invalid payment mode")
     discount = r2(num(d.get("discount")))
+    redeem = num(d.get("redeem_points"))
     cust_id = d.get("customer_id") or None
+    s = cfg()
+    loyalty = s["loyalty_enabled"] == "1"
+    earn_per, point_value = num(s["loyalty_earn_per"]), num(s["loyalty_point_value"])
     with Tx():
         cust = None
         if cust_id:
             cust = one("SELECT * FROM customers WHERE id=? AND active=1", (cust_id,))
             if not cust:
                 raise ApiError("Customer not found")
-        # merge duplicate lines, validate stock
         merged = {}
         for it in items:
-            merged[int(it["product_id"])] = merged.get(int(it["product_id"]), 0) + num(it.get("qty"))
+            try:
+                k = int(it["product_id"])
+            except (KeyError, TypeError, ValueError):
+                raise ApiError("Invalid cart item")
+            merged[k] = merged.get(k, 0) + num(it.get("qty"))
         lines, subtotal = [], 0.0
         for pid, qty in merged.items():
             p = one("SELECT * FROM products WHERE id=? AND active=1", (pid,))
@@ -508,42 +993,92 @@ def sale_create():
         subtotal = r2(subtotal)
         if discount < 0 or discount > subtotal + 0.005:
             raise ApiError("Discount must be between 0 and %.2f" % subtotal)
-        ratio = (subtotal - discount) / subtotal if subtotal else 1
-        total = r2(subtotal - discount)
-        if mode == "credit":
+        points_value = 0.0
+        if redeem:
+            if redeem < 0 or redeem != int(redeem):
+                raise ApiError("Points to redeem must be a whole number")
+            if not loyalty:
+                raise ApiError("Loyalty points are switched off")
             if not cust:
-                raise ApiError("Select a customer for credit (udhaar) sales")
-            paid = r2(num(d.get("paid")))
-            if paid < 0 or paid > total + 0.005:
+                raise ApiError("Select the customer to redeem points")
+            if redeem > cust["points"] + 1e-9:
+                raise ApiError("Customer has only %g points" % cust["points"])
+            points_value = r2(redeem * point_value)
+            if points_value > subtotal - discount + 0.005:
+                raise ApiError("Points value is more than the bill")
+        net = r2(subtotal - discount - points_value)
+        ratio = net / subtotal if subtotal else 1
+        total = float(round_half_up(net)) if s["round_off"] == "1" else net
+        round_off = r2(total - net)
+        # payments
+        pays = []
+        if mode in ("cash", "upi", "card"):
+            pays = [(mode, total)]
+        elif mode == "credit":
+            paid_now = r2(num(d.get("paid")))
+            if paid_now < 0 or paid_now > total + 0.005:
                 raise ApiError("Paid amount must be between 0 and %.2f" % total)
+            pm = str(d.get("paid_mode") or "cash")
+            if pm not in ("cash", "upi", "card"):
+                raise ApiError("Invalid payment mode")
+            if paid_now > 0:
+                pays = [(pm, paid_now)]
         else:
-            paid = total
+            sp = d.get("split") or {}
+            for m in ("cash", "upi", "card"):
+                a = r2(num(sp.get(m)))
+                if a < 0:
+                    raise ApiError("Split amounts cannot be negative")
+                if a > 0:
+                    pays.append((m, a))
+            if sum(a for _, a in pays) > total + 0.005:
+                raise ApiError("Split payments (%.2f) are more than the bill total (%.2f)" % (sum(a for _, a in pays), total))
+        paid = r2(sum(a for _, a in pays))
+        due = r2(total - paid)
+        if due > 0.005:
+            if not cust:
+                raise ApiError("Select a customer for credit (udhaar) - %.2f is unpaid" % due)
+            if cust["credit_limit"] > 0 and cust["balance"] + due > cust["credit_limit"] + 0.005:
+                raise ApiError("Credit limit exceeded: %s owes %.2f, limit %.2f" % (cust["name"], cust["balance"], cust["credit_limit"]))
+        earned = math.floor(total / earn_per + 1e-9) if (loyalty and cust and earn_per > 0) else 0
         t_taxable = t_gst = 0.0
         prepared = []
         for p, qty, lt in lines:  # prices are GST-inclusive
-            net = lt * ratio
-            taxable = net / (1 + p["gst"] / 100)
-            prepared.append((p, qty, lt, r2(taxable), r2(net - taxable)))
+            line_net = lt * ratio
+            taxable = line_net / (1 + p["gst"] / 100)
+            prepared.append((p, qty, lt, r2(taxable), r2(line_net - taxable)))
             t_taxable += taxable
-            t_gst += net - taxable
-        cur = db().execute("INSERT INTO sales(invoice_no,date,customer_id,subtotal,discount,taxable,gst,total,paid,payment_mode) VALUES('',?,?,?,?,?,?,?,?,?)",
-                           (now(), cust["id"] if cust else None, subtotal, discount, r2(t_taxable), r2(t_gst), total, paid, mode))
+            t_gst += line_net - taxable
+        cur = db().execute("""INSERT INTO sales(invoice_no,date,customer_id,subtotal,discount,taxable,gst,total,paid,payment_mode,
+                              user_id,round_off,points_earned,points_redeemed,points_value) VALUES('',?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                           (now(), cust["id"] if cust else None, subtotal, discount, r2(t_taxable), r2(t_gst), total, paid,
+                            mode, uid(), round_off, earned, redeem, points_value))
         sid = cur.lastrowid
         inv = "INV-%06d" % sid
         db().execute("UPDATE sales SET invoice_no=? WHERE id=?", (inv, sid))
+        for m, a in pays:
+            db().execute("INSERT INTO sale_payments(sale_id,mode,amount) VALUES(?,?,?)", (sid, m, a))
         for p, qty, lt, taxable, gst_amt in prepared:
-            db().execute("INSERT INTO sale_items(sale_id,product_id,name,qty,price,gst,line_total,taxable,gst_amt,cost) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                         (sid, p["id"], p["name"], qty, p["price"], p["gst"], lt, taxable, gst_amt, p["cost"]))
+            db().execute("""INSERT INTO sale_items(sale_id,product_id,name,qty,price,gst,line_total,taxable,gst_amt,cost,mrp,hsn)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                         (sid, p["id"], p["name"], qty, p["price"], p["gst"], lt, taxable, gst_amt, p["cost"], p["mrp"], p["hsn"]))
             db().execute("UPDATE products SET stock=stock-? WHERE id=?", (qty, p["id"]))
-            db().execute("INSERT INTO stock_log(product_id,change,reason,ref,date) VALUES(?,?,?,?,?)", (p["id"], -qty, "Sale", inv, now()))
-        if cust and total - paid > 0.005:
-            db().execute("UPDATE customers SET balance=ROUND(balance+?,2) WHERE id=?", (total - paid, cust["id"]))
-    return jsonify(id=sid, invoice_no=inv, total=total), 201
+            log_stock(p["id"], -qty, "Sale", inv)
+        if cust and due > 0.005:
+            party_post("customers", cust["id"], due, "Sale on credit", inv)
+        if cust and (earned or redeem):
+            db().execute("UPDATE customers SET points=MAX(0, points-?+?) WHERE id=?", (redeem, earned, cust["id"]))
+        if d.get("hold_id"):
+            db().execute("DELETE FROM holds WHERE id=?", (d["hold_id"],))
+    return jsonify(id=sid, invoice_no=inv, total=total, paid=paid, due=due, points_earned=earned,
+                   customer_phone=cust["phone"] if cust else ""), 201
 
 
 @app.get("/api/sales")
 def sale_list():
-    sql = "SELECT s.*, c.name AS customer FROM sales s LEFT JOIN customers c ON c.id=s.customer_id WHERE 1=1"
+    sql = """SELECT s.*, c.name AS customer, u.username AS cashier,
+             (SELECT COALESCE(SUM(amount),0) FROM sale_returns WHERE sale_id=s.id) AS returned
+             FROM sales s LEFT JOIN customers c ON c.id=s.customer_id LEFT JOIN users u ON u.id=s.user_id WHERE 1=1"""
     args = []
     if request.args.get("from"):
         sql += " AND date(s.date)>=?"
@@ -551,17 +1086,25 @@ def sale_list():
     if request.args.get("to"):
         sql += " AND date(s.date)<=?"
         args.append(request.args["to"])
+    if request.args.get("customer_id"):
+        sql += " AND s.customer_id=?"
+        args.append(request.args["customer_id"])
     if request.args.get("q"):
-        sql += " AND (s.invoice_no LIKE ? OR c.name LIKE ?)"
-        args += ["%" + request.args["q"] + "%"] * 2
+        sql += " AND (s.invoice_no LIKE ? OR c.name LIKE ? OR c.phone LIKE ?)"
+        args += ["%" + request.args["q"] + "%"] * 3
     return jsonify(rows(sql + " ORDER BY s.id DESC LIMIT 500", args))
 
 
 def load_sale(i):
-    s = one("SELECT s.*, c.name AS customer, c.phone AS customer_phone FROM sales s LEFT JOIN customers c ON c.id=s.customer_id WHERE s.id=?", (i,))
+    s = one("""SELECT s.*, c.name AS customer, c.phone AS customer_phone, c.points AS customer_points, c.gstin AS customer_gstin,
+               c.balance AS customer_balance, u.name AS cashier_name, u.username AS cashier
+               FROM sales s LEFT JOIN customers c ON c.id=s.customer_id LEFT JOIN users u ON u.id=s.user_id WHERE s.id=?""", (i,))
     if not s:
         raise ApiError("Sale not found", 404)
-    s["items"] = rows("SELECT * FROM sale_items WHERE sale_id=?", (i,))
+    s["items"] = rows("""SELECT si.*, (SELECT COALESCE(SUM(qty),0) FROM sale_return_items WHERE sale_item_id=si.id) AS returned
+                         FROM sale_items si WHERE sale_id=?""", (i,))
+    s["payments"] = rows("SELECT mode, amount FROM sale_payments WHERE sale_id=?", (i,))
+    s["returns"] = rows("SELECT id, cn_no, date, amount, refund_mode FROM sale_returns WHERE sale_id=?", (i,))
     return s
 
 
@@ -578,53 +1121,405 @@ def sale_cancel(i):
             raise ApiError("Sale not found", 404)
         if s["status"] == "cancelled":
             raise ApiError("Already cancelled")
+        if one("SELECT 1 FROM sale_returns WHERE sale_id=?", (i,)):
+            raise ApiError("This invoice has returns - return the remaining items instead of cancelling")
         for it in rows("SELECT * FROM sale_items WHERE sale_id=?", (i,)):
             db().execute("UPDATE products SET stock=stock+? WHERE id=?", (it["qty"], it["product_id"]))
-            db().execute("INSERT INTO stock_log(product_id,change,reason,ref,date) VALUES(?,?,?,?,?)",
-                         (it["product_id"], it["qty"], "Sale cancelled", s["invoice_no"], now()))
+            log_stock(it["product_id"], it["qty"], "Sale cancelled", s["invoice_no"])
         due = r2(s["total"] - s["paid"])
         if s["customer_id"] and due > 0:
-            db().execute("UPDATE customers SET balance=ROUND(balance-?,2) WHERE id=?", (due, s["customer_id"]))
-        db().execute("UPDATE sales SET status='cancelled' WHERE id=?", (i,))
+            party_post("customers", s["customer_id"], -due, "Sale cancelled", s["invoice_no"])
+        if s["customer_id"] and (s["points_earned"] or s["points_redeemed"]):
+            db().execute("UPDATE customers SET points=MAX(0, points-?+?) WHERE id=?", (s["points_earned"], s["points_redeemed"], s["customer_id"]))
+        db().execute("UPDATE sales SET status='cancelled', cancelled_at=? WHERE id=?", (now(), i))
+        audit("Invoice cancelled", "%s %.2f" % (s["invoice_no"], s["total"]))
     return jsonify(ok=True)
 
 
-INVOICE_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>{{ s.invoice_no }}</title>
-<style>
-body{font-family:Arial,sans-serif;font-size:13px;max-width:380px;margin:12px auto;color:#111}
+@app.post("/api/sales/<int:i>/return")
+def sale_return(i):
+    """Partial / full return against an invoice. Refund is the line's share of the bill after discount."""
+    d = body()
+    mode = str(d.get("refund_mode") or "cash")
+    if mode not in ("cash", "upi", "adjust"):
+        raise ApiError("Invalid refund mode")
+    restock = 0 if str(d.get("restock", "1")) in ("0", "false", "False") else 1
+    s_cfg = cfg()
+    with Tx():
+        s = one("SELECT * FROM sales WHERE id=?", (i,))
+        if not s:
+            raise ApiError("Sale not found", 404)
+        if s["status"] != "completed":
+            raise ApiError("Invoice is cancelled")
+        if mode == "adjust" and not s["customer_id"]:
+            raise ApiError("Adjusting in account needs a customer on the invoice")
+        lines, amount = [], 0.0
+        for it in d.get("items") or []:
+            qty = num(it.get("qty"))
+            if qty <= 0:
+                continue
+            si = one("SELECT * FROM sale_items WHERE id=? AND sale_id=?", (it.get("sale_item_id"), i))
+            if not si:
+                raise ApiError("Item is not on this invoice")
+            done = val("SELECT SUM(qty) FROM sale_return_items WHERE sale_item_id=?", (si["id"],))
+            if qty > si["qty"] - done + 1e-9:
+                raise ApiError("Only %g of %s can still be returned" % (si["qty"] - done, si["name"]))
+            frac = qty / si["qty"]
+            amt = r2((si["taxable"] + si["gst_amt"]) * frac)
+            taxable = r2(si["taxable"] * frac)
+            lines.append((si, qty, amt, taxable, r2(amt - taxable)))
+            amount += amt
+        if not lines:
+            raise ApiError("Enter the quantity to return")
+        amount = r2(amount)
+        cur = db().execute("INSERT INTO sale_returns(cn_no,sale_id,date,amount,refund_mode,reason,restock,user_id) VALUES('',?,?,?,?,?,?,?)",
+                           (i, now(), amount, mode, str(d.get("reason") or ""), restock, uid()))
+        rid = cur.lastrowid
+        cn = "CN-%06d" % rid
+        db().execute("UPDATE sale_returns SET cn_no=? WHERE id=?", (cn, rid))
+        for si, qty, amt, taxable, gst_amt in lines:
+            db().execute("""INSERT INTO sale_return_items(return_id,sale_item_id,product_id,name,qty,amount,taxable,gst_amt,gst,cost,hsn)
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                         (rid, si["id"], si["product_id"], si["name"], qty, amt, taxable, gst_amt, si["gst"], si["cost"], si["hsn"]))
+            if restock:
+                db().execute("UPDATE products SET stock=stock+? WHERE id=?", (qty, si["product_id"]))
+                log_stock(si["product_id"], qty, "Sale return", cn)
+        if mode == "adjust":
+            party_post("customers", s["customer_id"], -amount, "Sale return", cn, s["invoice_no"])
+        earn_per = num(s_cfg["loyalty_earn_per"])
+        if s["customer_id"] and s["points_earned"] and earn_per > 0:
+            lose = min(s["points_earned"], math.floor(amount / earn_per + 1e-9))
+            if lose:
+                db().execute("UPDATE customers SET points=MAX(0, points-?) WHERE id=?", (lose, s["customer_id"]))
+        audit("Sale return", "%s on %s %.2f (%s%s)" % (cn, s["invoice_no"], amount, mode, "" if restock else ", not restocked"))
+    return jsonify(id=rid, cn_no=cn, amount=amount), 201
+
+
+@app.get("/api/returns")
+def returns_list():
+    return jsonify(rows("""SELECT r.*, s.invoice_no, c.name customer FROM sale_returns r LEFT JOIN sales s ON s.id=r.sale_id
+                           LEFT JOIN customers c ON c.id=s.customer_id ORDER BY r.id DESC LIMIT 300"""))
+
+
+# ---------------------------------------------------------------- held bills
+@app.get("/api/holds")
+def holds_list():
+    out = rows("SELECT h.*, u.username FROM holds h LEFT JOIN users u ON u.id=h.user_id ORDER BY h.id DESC")
+    for h in out:
+        h["data"] = json.loads(h["data"] or "{}")
+    return jsonify(out)
+
+
+@app.post("/api/holds")
+def holds_create():
+    d = body()
+    if not (d.get("data") or {}).get("cart"):
+        raise ApiError("Cart is empty")
+    cur = db().execute("INSERT INTO holds(label,data,user_id,created_at) VALUES(?,?,?,?)",
+                       (str(d.get("label") or "Bill")[:60], json.dumps(d["data"]), uid(), now()))
+    return jsonify(id=cur.lastrowid), 201
+
+
+@app.delete("/api/holds/<int:i>")
+def holds_delete(i):
+    db().execute("DELETE FROM holds WHERE id=?", (i,))
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- expenses
+@app.get("/api/expenses")
+def expenses_list():
+    sql = "SELECT e.*, u.username FROM expenses e LEFT JOIN users u ON u.id=e.user_id WHERE 1=1"
+    args = []
+    if request.args.get("from"):
+        sql += " AND e.date>=?"
+        args.append(request.args["from"])
+    if request.args.get("to"):
+        sql += " AND e.date<=?"
+        args.append(request.args["to"])
+    cats = sorted(set(EXPENSE_CATEGORIES) | {r["category"] for r in rows("SELECT DISTINCT category FROM expenses")})
+    return jsonify(items=rows(sql + " ORDER BY e.date DESC, e.id DESC LIMIT 1000", args), categories=cats)
+
+
+@app.post("/api/expenses")
+def expenses_create():
+    d = body()
+    amt = r2(num(d.get("amount")))
+    cat = str(d.get("category") or "").strip()
+    mode = str(d.get("mode") or "cash")
+    if amt <= 0:
+        raise ApiError("Amount must be positive")
+    if not cat:
+        raise ApiError("Category is required")
+    if mode not in ("cash", "upi", "card", "bank"):
+        raise ApiError("Invalid payment mode")
+    cur = db().execute("INSERT INTO expenses(date,category,amount,mode,note,user_id,created_at) VALUES(?,?,?,?,?,?,?)",
+                       (str(d.get("date") or today()), cat, amt, mode, str(d.get("note") or ""), uid(), now()))
+    audit("Expense added", "%s %.2f" % (cat, amt))
+    return jsonify(id=cur.lastrowid), 201
+
+
+@app.delete("/api/expenses/<int:i>")
+def expenses_delete(i):
+    e = one("SELECT * FROM expenses WHERE id=?", (i,))
+    db().execute("DELETE FROM expenses WHERE id=?", (i,))
+    if e:
+        audit("Expense deleted", "%s %.2f %s" % (e["category"], e["amount"], e["date"]))
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- cash register / day close
+def register_summary(r):
+    a, b = r["opened_at"], r["closed_at"] or "9999"
+    win = (a, b)
+    by_mode = {x["mode"]: x["v"] for x in rows("""SELECT sp.mode, ROUND(SUM(sp.amount),2) v FROM sale_payments sp JOIN sales s ON s.id=sp.sale_id
+                                                    WHERE s.status='completed' AND s.date>=? AND s.date<=? GROUP BY sp.mode""", win)}
+    sm = {
+        "sales_count": val("SELECT COUNT(*) FROM sales WHERE status='completed' AND date>=? AND date<=?", win),
+        "sales_total": val("SELECT ROUND(SUM(total),2) FROM sales WHERE status='completed' AND date>=? AND date<=?", win),
+        "cash_sales": by_mode.get("cash", 0), "upi_sales": by_mode.get("upi", 0), "card_sales": by_mode.get("card", 0),
+        "credit_sales": val("SELECT ROUND(SUM(total-paid),2) FROM sales WHERE status='completed' AND date>=? AND date<=?", win),
+        "cash_refunds": val("SELECT ROUND(SUM(amount),2) FROM sale_returns WHERE refund_mode='cash' AND date>=? AND date<=?", win),
+        "customer_receipts": val("SELECT ROUND(SUM(amount),2) FROM payments WHERE party_type='customers' AND mode='cash' AND date>=? AND date<=?", win),
+        "supplier_payments": val("SELECT ROUND(SUM(amount),2) FROM payments WHERE party_type='suppliers' AND mode='cash' AND date>=? AND date<=?", win)
+        + val("SELECT ROUND(SUM(paid),2) FROM purchases WHERE paid_mode='cash' AND created_at>=? AND created_at<=?", win),
+        "supplier_refunds": val("SELECT ROUND(SUM(amount),2) FROM purchase_returns WHERE refund_mode='cash' AND date>=? AND date<=?", win),
+        "cash_expenses": val("SELECT ROUND(SUM(amount),2) FROM expenses WHERE mode='cash' AND created_at>=? AND created_at<=?", win),
+    }
+    sm["expected"] = r2(r["opening"] + sm["cash_sales"] - sm["cash_refunds"] + sm["customer_receipts"]
+                        - sm["supplier_payments"] + sm["supplier_refunds"] - sm["cash_expenses"])
+    return sm
+
+
+@app.get("/api/register")
+def register_current():
+    r = one("SELECT r.*, u.username FROM registers r LEFT JOIN users u ON u.id=r.user_id WHERE status='open' ORDER BY id DESC LIMIT 1")
+    if r:
+        r["summary"] = register_summary(r)
+    last = one("SELECT counted FROM registers WHERE status='closed' ORDER BY id DESC LIMIT 1")
+    return jsonify(open=r, last_counted=last["counted"] if last else 0)
+
+
+@app.post("/api/register/open")
+def register_open():
+    opening = r2(num(body().get("opening")))
+    if opening < 0:
+        raise ApiError("Opening cash cannot be negative")
+    with Tx():
+        if one("SELECT 1 FROM registers WHERE status='open'"):
+            raise ApiError("Register is already open")
+        db().execute("INSERT INTO registers(user_id,opened_at,opening,status) VALUES(?,?,?, 'open')", (uid(), now(), opening))
+        audit("Register opened", "%.2f" % opening)
+    return register_current()
+
+
+@app.post("/api/register/close")
+def register_close():
+    d = body()
+    counted = r2(num(d.get("counted")))
+    if counted < 0:
+        raise ApiError("Counted cash cannot be negative")
+    with Tx():
+        r = one("SELECT * FROM registers WHERE status='open' ORDER BY id DESC LIMIT 1")
+        if not r:
+            raise ApiError("No open register")
+        r["closed_at"] = now()
+        sm = register_summary(r)
+        db().execute("UPDATE registers SET closed_at=?, counted=?, expected=?, note=?, status='closed', closed_by=? WHERE id=?",
+                     (r["closed_at"], counted, sm["expected"], str(d.get("note") or ""), uid(), r["id"]))
+        audit("Register closed", "expected %.2f counted %.2f diff %.2f" % (sm["expected"], counted, counted - sm["expected"]))
+    return jsonify(id=r["id"], expected=sm["expected"], counted=counted, difference=r2(counted - sm["expected"]), summary=sm)
+
+
+@app.get("/api/register/history")
+def register_history():
+    return jsonify(rows("""SELECT r.*, u.username opened_by, u2.username closed_by_name FROM registers r LEFT JOIN users u ON u.id=r.user_id
+                           LEFT JOIN users u2 ON u2.id=r.closed_by ORDER BY r.id DESC LIMIT 100"""))
+
+
+# ---------------------------------------------------------------- printable documents
+ONES = ("Zero One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen "
+        "Seventeen Eighteen Nineteen").split()
+TENS = "_ _ Twenty Thirty Forty Fifty Sixty Seventy Eighty Ninety".split()
+
+
+def _two(n):
+    return ONES[n] if n < 20 else TENS[n // 10] + ("" if n % 10 == 0 else " " + ONES[n % 10])
+
+
+def _words(n):
+    if n == 0:
+        return "Zero"
+    parts = []
+    crore, n = divmod(n, 10 ** 7)
+    lakh, n = divmod(n, 10 ** 5)
+    th, n = divmod(n, 1000)
+    h, n = divmod(n, 100)
+    if crore:
+        parts.append(_words(crore) + " Crore")
+    if lakh:
+        parts.append(_two(lakh) + " Lakh")
+    if th:
+        parts.append(_two(th) + " Thousand")
+    if h:
+        parts.append(ONES[h] + " Hundred")
+    if n:
+        parts.append(_two(n))
+    return " ".join(parts)
+
+
+def amount_words(x):
+    x = abs(float(x))
+    rupees = int(x + 1e-9)
+    paise = int(round((x - rupees) * 100))
+    if paise == 100:
+        rupees, paise = rupees + 1, 0
+    return "Rupees " + _words(rupees) + (" and " + _two(paise) + " Paise" if paise else "") + " Only"
+
+
+def barcode_svg(data, height=34):
+    """Code 128 barcode as inline SVG (needs python-barcode; falls back to plain text)."""
+    try:
+        import barcode as pybarcode
+        mods = pybarcode.get("code128", str(data)).build()[0]
+    except Exception:
+        return Markup('<div style="font:12px monospace">%s</div>' % Markup.escape(data))
+    rects, x = [], 0
+    for m in re.finditer(r"1+|0+", mods):
+        w = len(m.group())
+        if m.group()[0] == "1":
+            rects.append('<rect x="%d" y="0" width="%d" height="%d"/>' % (x + 6, w, height))
+        x += w
+    return Markup('<svg viewBox="0 0 %d %d" preserveAspectRatio="none" style="width:100%%;height:%dpx">%s</svg>'
+                  % (x + 12, height, height, "".join(rects)))
+
+
+PRINT_CSS = """body{font-family:Arial,sans-serif;font-size:13px;max-width:380px;margin:12px auto;color:#111}
 h2,h3,p{margin:2px 0;text-align:center} table{width:100%;border-collapse:collapse;margin-top:8px}
 th,td{padding:3px 2px;border-bottom:1px dashed #999;text-align:right} th:first-child,td:first-child{text-align:left}
 .tot td{border:none} .b{font-weight:bold} .c{text-align:center} .x{color:#c00;font-weight:bold;text-align:center;font-size:18px}
-@media print{.np{display:none}}
-</style></head><body>
+.sm{font-size:11px;color:#444} .save{border:1px dashed #111;padding:4px;margin-top:6px;text-align:center;font-weight:bold}
+@media print{.np{display:none} body{margin:0}}"""
+
+INVOICE_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>{{ s.invoice_no }}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>{{ css }}</style></head><body>
 <h2>{{ cfg.shop_name }}</h2><p>{{ cfg.shop_address }}</p>
 {% if cfg.shop_phone %}<p>Ph: {{ cfg.shop_phone }}</p>{% endif %}{% if cfg.shop_gstin %}<p>GSTIN: {{ cfg.shop_gstin }}</p>{% endif %}
 <h3>TAX INVOICE</h3>{% if s.status=='cancelled' %}<div class="x">CANCELLED</div>{% endif %}
 <p class="c">{{ s.invoice_no }} &middot; {{ s.date }}</p>
-{% if s.customer %}<p class="c">Customer: {{ s.customer }} {{ s.customer_phone or '' }}</p>{% endif %}
+{% if s.cashier %}<p class="c sm">Cashier: {{ s.cashier_name or s.cashier }}</p>{% endif %}
+{% if s.customer %}<p class="c">Customer: {{ s.customer }} {{ s.customer_phone or '' }}</p>{% if s.customer_gstin %}<p class="c sm">GSTIN: {{ s.customer_gstin }}</p>{% endif %}{% endif %}
 <table><tr><th>Item</th><th>Qty</th><th>Rate</th><th>GST%</th><th>Amount</th></tr>
-{% for i in s['items'] %}<tr><td>{{ i.name }}</td><td>{{ '%g'|format(i.qty) }}</td><td>{{ '%.2f'|format(i.price) }}</td><td>{{ '%g'|format(i.gst) }}</td><td>{{ '%.2f'|format(i.line_total) }}</td></tr>{% endfor %}
+{% for i in s['items'] %}<tr><td>{{ i.name }}{% if i.mrp > i.price %}<br><span class="sm">MRP {{ '%.2f'|format(i.mrp) }}</span>{% endif %}</td>
+<td>{{ '%g'|format(i.qty) }}</td><td>{{ '%.2f'|format(i.price) }}</td><td>{{ '%g'|format(i.gst) }}</td><td>{{ '%.2f'|format(i.line_total) }}</td></tr>{% endfor %}
 </table><table class="tot">
-<tr><td>Subtotal</td><td>{{ '%.2f'|format(s.subtotal) }}</td></tr>
+<tr><td>Subtotal ({{ s['items']|length }} items)</td><td>{{ '%.2f'|format(s.subtotal) }}</td></tr>
 {% if s.discount %}<tr><td>Discount</td><td>-{{ '%.2f'|format(s.discount) }}</td></tr>{% endif %}
+{% if s.points_value %}<tr><td>Points redeemed ({{ '%g'|format(s.points_redeemed) }})</td><td>-{{ '%.2f'|format(s.points_value) }}</td></tr>{% endif %}
 <tr><td>Taxable value</td><td>{{ '%.2f'|format(s.taxable) }}</td></tr>
 <tr><td>CGST</td><td>{{ '%.2f'|format(s.gst/2) }}</td></tr><tr><td>SGST</td><td>{{ '%.2f'|format(s.gst/2) }}</td></tr>
+{% if s.round_off %}<tr><td>Round off</td><td>{{ '%+.2f'|format(s.round_off) }}</td></tr>{% endif %}
 <tr class="b"><td>TOTAL</td><td>{{ '%.2f'|format(s.total) }}</td></tr>
-<tr><td>Paid ({{ s.payment_mode|upper }})</td><td>{{ '%.2f'|format(s.paid) }}</td></tr>
-{% if s.total-s.paid>0.005 %}<tr class="b"><td>Balance due</td><td>{{ '%.2f'|format(s.total-s.paid) }}</td></tr>{% endif %}
-</table><p style="margin-top:10px">{{ cfg.invoice_footer }}</p>
+{% for p in s.payments %}<tr><td>Paid ({{ p.mode|upper }})</td><td>{{ '%.2f'|format(p.amount) }}</td></tr>{% endfor %}
+{% if s.total-s.paid>0.005 %}<tr class="b"><td>Balance due (credit)</td><td>{{ '%.2f'|format(s.total-s.paid) }}</td></tr>{% endif %}
+{% for r in s.returns %}<tr><td>Returned {{ r.cn_no }}</td><td>-{{ '%.2f'|format(r.amount) }}</td></tr>{% endfor %}
+</table><p class="sm" style="margin-top:6px">{{ words }}</p>
+{% if saved > 0.005 %}<div class="save">You saved &#8377;{{ '%.2f'|format(saved) }} on this bill!</div>{% endif %}
+{% if s.customer and (s.points_earned or s.points_redeemed) %}<p class="sm">Points earned: {{ '%g'|format(s.points_earned) }} &middot; Balance: {{ '%g'|format(s.customer_points) }}</p>{% endif %}
+<p style="margin-top:10px">{{ cfg.invoice_footer }}</p>
 <p class="np"><br><button onclick="window.print()">Print</button></p>
 <script>if(location.search.indexOf('print=1')>-1)window.print()</script></body></html>"""
 
+DOC_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>{{ title }} {{ no }}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><style>{{ css }}{% if wide %} body{max-width:760px}{% endif %}</style></head><body>
+<h2>{{ cfg.shop_name }}</h2><p>{{ cfg.shop_address }}</p>
+{% if cfg.shop_phone %}<p>Ph: {{ cfg.shop_phone }}</p>{% endif %}{% if cfg.shop_gstin %}<p>GSTIN: {{ cfg.shop_gstin }}</p>{% endif %}
+<h3>{{ title }}</h3><p class="c">{{ no }} &middot; {{ date }}</p>
+{% for l in info %}<p class="c">{{ l }}</p>{% endfor %}
+<table><tr>{% for c in cols %}<th>{{ c }}</th>{% endfor %}</tr>
+{% for r in lines %}<tr>{% for v in r %}<td>{{ v }}</td>{% endfor %}</tr>{% endfor %}</table>
+<table class="tot">{% for k, v in totals %}<tr class="{{ 'b' if loop.last else '' }}"><td>{{ k }}</td><td>{{ v }}</td></tr>{% endfor %}</table>
+{% if words %}<p class="sm" style="margin-top:6px">{{ words }}</p>{% endif %}
+{% if note %}<p class="sm" style="margin-top:6px">Note: {{ note }}</p>{% endif %}
+<p class="np"><br><button onclick="window.print()">Print</button></p>
+<script>if(location.search.indexOf('print=1')>-1)window.print()</script></body></html>"""
+
+LABELS_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>Barcode labels</title><style>
+body{font-family:Arial,sans-serif;margin:10px} .g{display:flex;flex-wrap:wrap;gap:4px}
+.l{width:50mm;height:30mm;border:1px dashed #bbb;padding:2mm 3mm;box-sizing:border-box;overflow:hidden;page-break-inside:avoid}
+.n{font-size:10px;font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.s{font-size:8px;color:#333}
+.p{display:flex;justify-content:space-between;font-size:10px}.code{font:9px monospace;text-align:center}
+@media print{.np{display:none}.l{border-color:transparent}}</style></head><body>
+<p class="np"><button onclick="window.print()">Print labels</button> &nbsp; 50 &times; 30 mm labels</p><div class="g">
+{% for p in labels %}<div class="l"><div class="s">{{ shop }}</div><div class="n">{{ p.name }}</div>{{ p.svg }}<div class="code">{{ p.code }}</div>
+<div class="p"><span>MRP &#8377;{{ '%.2f'|format(p.mrp) }}</span><b>Our price &#8377;{{ '%.2f'|format(p.price) }}</b></div></div>{% endfor %}
+</div></body></html>"""
+
 
 @app.get("/invoice/<int:i>")
+@app.get("/print/invoice/<int:i>")
 def invoice(i):
     try:
         s = load_sale(i)
     except ApiError:
         abort(404)
-    cfg = {r["key"]: r["value"] for r in rows("SELECT * FROM settings")}
-    return render_template_string(INVOICE_HTML, s=s, cfg=cfg)
+    saved = sum(max(0, (it["mrp"] or 0) - it["price"]) * it["qty"] for it in s["items"]) + s["discount"] + s["points_value"]
+    return render_template_string(INVOICE_HTML, s=s, cfg=cfg(), css=PRINT_CSS, saved=saved, words=amount_words(s["total"]))
+
+
+@app.get("/print/credit-note/<int:i>")
+def credit_note(i):
+    r = one("""SELECT r.*, s.invoice_no, c.name customer, c.phone FROM sale_returns r LEFT JOIN sales s ON s.id=r.sale_id
+               LEFT JOIN customers c ON c.id=s.customer_id WHERE r.id=?""", (i,))
+    if not r:
+        abort(404)
+    items = rows("SELECT * FROM sale_return_items WHERE return_id=?", (i,))
+    info = ["Against invoice " + r["invoice_no"]] + (["Customer: %s %s" % (r["customer"], r["phone"] or "")] if r["customer"] else [])
+    refund = {"cash": "Cash refund", "upi": "UPI refund", "adjust": "Adjusted in customer account"}[r["refund_mode"]]
+    lines = [[it["name"], "%g" % it["qty"], "%g%%" % it["gst"], "%.2f" % it["amount"]] for it in items]
+    totals = [("Taxable value", "%.2f" % sum(x["taxable"] for x in items)), ("GST", "%.2f" % sum(x["gst_amt"] for x in items)),
+              ("Total (%s)" % refund, "%.2f" % r["amount"])]
+    return render_template_string(DOC_HTML, title="CREDIT NOTE", no=r["cn_no"], date=r["date"], info=info, cols=["Item", "Qty", "GST", "Amount"],
+                                  lines=lines, totals=totals, note=r["reason"], words=amount_words(r["amount"]), cfg=cfg(), css=PRINT_CSS)
+
+
+@app.get("/print/debit-note/<int:i>")
+def debit_note(i):
+    r = one("SELECT r.*, s.name supplier, s.gstin FROM purchase_returns r LEFT JOIN suppliers s ON s.id=r.supplier_id WHERE r.id=?", (i,))
+    if not r:
+        abort(404)
+    items = rows("SELECT i.*, p.name FROM purchase_return_items i LEFT JOIN products p ON p.id=i.product_id WHERE return_id=?", (i,))
+    lines = [[it["name"], "%g" % it["qty"], "%.2f" % it["cost"], "%.2f" % (it["qty"] * it["cost"])] for it in items]
+    info = ["Supplier: " + r["supplier"]] + (["GSTIN: " + r["gstin"]] if r["gstin"] else [])
+    return render_template_string(DOC_HTML, title="DEBIT NOTE (Purchase return)", no=r["dn_no"], date=r["date"], info=info,
+                                  cols=["Item", "Qty", "Cost", "Amount"], lines=lines, totals=[("Total", "%.2f" % r["amount"])],
+                                  note=r["note"], words=amount_words(r["amount"]), cfg=cfg(), css=PRINT_CSS)
+
+
+@app.get("/print/po/<int:i>")
+def po_print(i):
+    try:
+        o = load_po(i)
+    except ApiError:
+        abort(404)
+    lines = [[it["name"], it["sku"], "%g %s" % (it["qty"], it["unit"]), "%.2f" % it["cost"], "%.2f" % (it["qty"] * it["cost"])] for it in o["items"]]
+    info = ["To: %s %s" % (o["supplier"], o["supplier_phone"] or ""), o["supplier_address"] or ""] + \
+           (["Expected delivery: " + o["expected"]] if o["expected"] else [])
+    return render_template_string(DOC_HTML, title="PURCHASE ORDER", no="PO-%d" % o["id"], date=o["date"], info=[x for x in info if x],
+                                  cols=["Item", "SKU", "Qty", "Rate", "Amount"], lines=lines, totals=[("Estimated total", "%.2f" % o["total"])],
+                                  note=o["note"], words="", cfg=cfg(), css=PRINT_CSS, wide=True)
+
+
+@app.get("/print/labels")
+def labels():
+    ids = [int(x) for x in re.findall(r"\d+", request.args.get("ids", ""))][:500]
+    copies = max(1, min(100, int(num(request.args.get("copies"), 1))))
+    out = []
+    for p in rows("SELECT * FROM products WHERE active=1 AND id IN (%s) ORDER BY name" % ",".join("?" * len(ids)), ids) if ids else []:
+        code = p["barcode"] or p["sku"]
+        p.update(code=code, svg=barcode_svg(code))
+        out += [p] * copies
+    return render_template_string(LABELS_HTML, labels=out, shop=cfg()["shop_name"])
 
 
 # ---------------------------------------------------------------- dashboard
@@ -633,67 +1528,189 @@ def dashboard():
     t = today()
     month = t[:7]
     sold = "status='completed'"
+    month_profit = val("""SELECT SUM(i.taxable - i.qty*i.cost) FROM sale_items i JOIN sales s ON s.id=i.sale_id
+                          WHERE s.status='completed' AND substr(s.date,1,7)=?""", (month,))
+    ret_profit = val("""SELECT SUM(ri.taxable - CASE WHEN r.restock=1 THEN ri.qty*ri.cost ELSE 0 END) FROM sale_return_items ri
+                        JOIN sale_returns r ON r.id=ri.return_id WHERE substr(r.date,1,7)=?""", (month,))
+    month_exp = val("SELECT SUM(amount) FROM expenses WHERE substr(date,1,7)=?", (month,))
     d = {
         "today_sales": one("SELECT COALESCE(SUM(total),0) v, COUNT(*) n FROM sales WHERE %s AND date(date)=?" % sold, (t,)),
         "month_sales": one("SELECT COALESCE(SUM(total),0) v, COUNT(*) n FROM sales WHERE %s AND substr(date,1,7)=?" % sold, (month,)),
-        "month_profit": one("""SELECT COALESCE(SUM(i.taxable - i.qty*i.cost),0) v FROM sale_items i JOIN sales s ON s.id=i.sale_id
-                               WHERE s.status='completed' AND substr(s.date,1,7)=?""", (month,))["v"],
-        "stock_value": one("SELECT COALESCE(SUM(stock*cost),0) v FROM products WHERE active=1")["v"],
+        "month_profit": r2(month_profit - ret_profit),
+        "month_expenses": r2(month_exp),
+        "month_net_profit": r2(month_profit - ret_profit - month_exp),
+        "month_returns": val("SELECT ROUND(SUM(amount),2) FROM sale_returns WHERE substr(date,1,7)=?", (month,)),
+        "today_modes": rows("""SELECT sp.mode, ROUND(SUM(sp.amount),2) v FROM sale_payments sp JOIN sales s ON s.id=sp.sale_id
+                               WHERE s.status='completed' AND date(s.date)=? GROUP BY sp.mode""", (t,)),
+        "today_credit": val("SELECT ROUND(SUM(total-paid),2) FROM sales WHERE status='completed' AND date(date)=?", (t,)),
+        "stock_value": val("SELECT SUM(stock*cost) FROM products WHERE active=1"),
         "low_stock": rows("SELECT id,name,stock,reorder,unit FROM products WHERE active=1 AND stock<=reorder ORDER BY stock-reorder LIMIT 10"),
-        "low_stock_count": one("SELECT COUNT(*) n FROM products WHERE active=1 AND stock<=reorder")["n"],
+        "low_stock_count": val("SELECT COUNT(*) FROM products WHERE active=1 AND stock<=reorder"),
         "expiring": rows("SELECT id,name,expiry,stock FROM products WHERE active=1 AND expiry<>'' AND stock>0 AND expiry<=? ORDER BY expiry LIMIT 10",
                          ((datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d"),)),
-        "customer_dues": one("SELECT COALESCE(SUM(balance),0) v FROM customers WHERE active=1")["v"],
-        "supplier_dues": one("SELECT COALESCE(SUM(balance),0) v FROM suppliers WHERE active=1")["v"],
+        "customer_dues": val("SELECT SUM(balance) FROM customers WHERE active=1 AND balance>0"),
+        "supplier_dues": val("SELECT SUM(balance) FROM suppliers WHERE active=1 AND balance>0"),
         "top_products": rows("""SELECT i.name, ROUND(SUM(i.qty),2) qty, ROUND(SUM(i.line_total),2) amount FROM sale_items i JOIN sales s ON s.id=i.sale_id
                                 WHERE s.status='completed' AND substr(s.date,1,7)=? GROUP BY i.product_id ORDER BY amount DESC LIMIT 5""", (month,)),
+        "top_debtors": rows("SELECT id,name,phone,balance FROM customers WHERE active=1 AND balance>0.005 ORDER BY balance DESC LIMIT 5"),
+        "open_pos": val("SELECT COUNT(*) FROM purchase_orders WHERE status='open'"),
+        "register": one("SELECT id, opened_at, opening FROM registers WHERE status='open' ORDER BY id DESC LIMIT 1"),
     }
-    days = [(datetime.now() - timedelta(days=n)).strftime("%Y-%m-%d") for n in range(6, -1, -1)]
+    days = [(datetime.now() - timedelta(days=n)).strftime("%Y-%m-%d") for n in range(13, -1, -1)]
     by = {r["d"]: r["v"] for r in rows("SELECT date(date) d, SUM(total) v FROM sales WHERE status='completed' AND date(date)>=? GROUP BY d", (days[0],))}
-    d["last7"] = [{"date": x, "total": round(by.get(x, 0), 2)} for x in days]
+    d["last14"] = [{"date": x, "total": round(by.get(x, 0), 2)} for x in days]
     return jsonify(d)
 
 
 # ---------------------------------------------------------------- reports
+def _returns_by(group_sql, fr, to, extra_join=""):
+    return {r["k"]: r for r in rows("""SELECT %s k, SUM(ri.qty) q, SUM(ri.amount) a, SUM(ri.taxable) t, SUM(ri.gst_amt) g,
+                                       SUM(ri.taxable - CASE WHEN r.restock=1 THEN ri.qty*ri.cost ELSE 0 END) p
+                                       FROM sale_return_items ri JOIN sale_returns r ON r.id=ri.return_id %s
+                                       WHERE date(r.date)>=? AND date(r.date)<=? GROUP BY k""" % (group_sql, extra_join), (fr, to))}
+
+
 @app.get("/api/reports/<kind>")
 def report(kind):
     fr = request.args.get("from") or "1970-01-01"
     to = request.args.get("to") or "2999-12-31"
     ok = "s.status='completed' AND date(s.date)>=? AND date(s.date)<=?"
+    z = {"q": 0, "a": 0, "t": 0, "g": 0, "p": 0}
     if kind == "sales_daily":
-        cols = ["Date", "Invoices", "Taxable", "GST", "Discount", "Total"]
-        data = rows("""SELECT date(s.date) d, COUNT(*) n, ROUND(SUM(taxable),2) t, ROUND(SUM(gst),2) g, ROUND(SUM(discount),2) di, ROUND(SUM(total),2) tt
+        cols = ["Date", "Invoices", "Taxable", "GST", "Discount", "Total", "Returns", "Net"]
+        ret = {r["d"]: r["a"] for r in rows("SELECT date(date) d, SUM(amount) a FROM sale_returns WHERE date(date)>=? AND date(date)<=? GROUP BY d", (fr, to))}
+        data = rows("""SELECT date(s.date) d, COUNT(*) n, ROUND(SUM(taxable),2) t, ROUND(SUM(gst),2) g, ROUND(SUM(discount+points_value),2) di, ROUND(SUM(total),2) tt
                        FROM sales s WHERE %s GROUP BY d ORDER BY d DESC""" % ok, (fr, to))
-        out = [[r["d"], r["n"], r["t"], r["g"], r["di"], r["tt"]] for r in data]
+        out = [[r["d"], r["n"], r["t"], r["g"], r["di"], r["tt"], r2(ret.get(r["d"], 0)), r2(r["tt"] - ret.get(r["d"], 0))] for r in data]
     elif kind == "sales_product":
-        cols = ["Product", "Qty sold", "Revenue", "Profit (ex-GST)"]
-        data = rows("""SELECT i.name, ROUND(SUM(i.qty),2) q, ROUND(SUM(i.line_total),2) a, ROUND(SUM(i.taxable-i.qty*i.cost),2) p
+        cols = ["Product", "Qty sold", "Qty returned", "Net revenue", "Profit (ex-GST)"]
+        ret = _returns_by("ri.product_id", fr, to)
+        data = rows("""SELECT i.product_id k, i.name, SUM(i.qty) q, SUM(i.line_total) a, SUM(i.taxable-i.qty*i.cost) p
                        FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE %s GROUP BY i.product_id ORDER BY a DESC""" % ok, (fr, to))
-        out = [[r["name"], r["q"], r["a"], r["p"]] for r in data]
+        out = [[r["name"], r2(r["q"]), r2(ret.get(r["k"], z)["q"]), r2(r["a"] - ret.get(r["k"], z)["a"]), r2(r["p"] - ret.get(r["k"], z)["p"])] for r in data]
+    elif kind == "sales_category":
+        cols = ["Category", "Qty sold", "Revenue", "Profit (ex-GST)"]
+        data = rows("""SELECT COALESCE(NULLIF(p.category,''),'(none)') c, ROUND(SUM(i.qty),2) q, ROUND(SUM(i.line_total),2) a, ROUND(SUM(i.taxable-i.qty*i.cost),2) pr
+                       FROM sale_items i JOIN sales s ON s.id=i.sale_id LEFT JOIN products p ON p.id=i.product_id WHERE %s GROUP BY c ORDER BY a DESC""" % ok, (fr, to))
+        out = [[r["c"], r["q"], r["a"], r["pr"]] for r in data]
+    elif kind == "sales_cashier":
+        cols = ["Cashier", "Invoices", "Total", "Discount given"]
+        data = rows("""SELECT COALESCE(u.username,'-') c, COUNT(*) n, ROUND(SUM(s.total),2) t, ROUND(SUM(s.discount),2) di FROM sales s
+                       LEFT JOIN users u ON u.id=s.user_id WHERE %s GROUP BY c ORDER BY t DESC""" % ok, (fr, to))
+        out = [[r["c"], r["n"], r["t"], r["di"]] for r in data]
+    elif kind == "sales_hourly":
+        cols = ["Hour", "Invoices", "Total"]
+        data = rows("SELECT substr(s.date,12,2) h, COUNT(*) n, ROUND(SUM(total),2) t FROM sales s WHERE %s GROUP BY h ORDER BY h" % ok, (fr, to))
+        out = [["%s:00 - %s:59" % (r["h"], r["h"]), r["n"], r["t"]] for r in data]
+    elif kind == "payment_modes":
+        cols = ["Mode", "Amount"]
+        data = rows("""SELECT sp.mode m, ROUND(SUM(sp.amount),2) a FROM sale_payments sp JOIN sales s ON s.id=sp.sale_id WHERE %s
+                       GROUP BY m ORDER BY a DESC""" % ok, (fr, to))
+        out = [[r["m"].upper(), r["a"]] for r in data]
+        out.append(["CREDIT (udhaar)", val("SELECT ROUND(SUM(total-paid),2) FROM sales s WHERE %s" % ok, (fr, to))])
+        out.append(["Refunds (cash/UPI)", -val("SELECT ROUND(SUM(amount),2) FROM sale_returns WHERE refund_mode<>'adjust' AND date(date)>=? AND date(date)<=?", (fr, to))])
     elif kind == "gst":
         cols = ["GST %", "Taxable value", "CGST", "SGST", "Total GST"]
-        data = rows("""SELECT i.gst g, ROUND(SUM(i.taxable),2) t, ROUND(SUM(i.gst_amt),2) a
-                       FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE %s GROUP BY i.gst ORDER BY i.gst""" % ok, (fr, to))
-        out = [[r["g"], r["t"], round(r["a"] / 2, 2), round(r["a"] / 2, 2), r["a"]] for r in data]
+        ret = _returns_by("ri.gst", fr, to)
+        data = rows("""SELECT i.gst k, SUM(i.taxable) t, SUM(i.gst_amt) a FROM sale_items i JOIN sales s ON s.id=i.sale_id
+                       WHERE %s GROUP BY i.gst ORDER BY i.gst""" % ok, (fr, to))
+        out = []
+        for r in data:
+            t, a = r["t"] - ret.get(r["k"], z)["t"], r["a"] - ret.get(r["k"], z)["g"]
+            out.append([r["k"], r2(t), r2(a / 2), r2(a / 2), r2(a)])
+    elif kind == "gst_hsn":
+        cols = ["HSN", "GST %", "Qty", "Taxable value", "CGST", "SGST", "Total GST"]
+        data = rows("""SELECT COALESCE(NULLIF(i.hsn,''),'-') h, i.gst r, SUM(i.qty) q, SUM(i.taxable) t, SUM(i.gst_amt) a
+                       FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE %s GROUP BY h, r ORDER BY h""" % ok, (fr, to))
+        out = [[r["h"], r["r"], r2(r["q"]), r2(r["t"]), r2(r["a"] / 2), r2(r["a"] / 2), r2(r["a"])] for r in data]
+    elif kind == "pnl":
+        cols = ["Particulars", "Amount"]
+        gross = val("SELECT SUM(total) FROM sales s WHERE %s" % ok, (fr, to))
+        taxable = val("SELECT SUM(taxable) FROM sales s WHERE %s" % ok, (fr, to))
+        gst = val("SELECT SUM(gst) FROM sales s WHERE %s" % ok, (fr, to))
+        disc = val("SELECT SUM(discount+points_value) FROM sales s WHERE %s" % ok, (fr, to))
+        cogs = val("SELECT SUM(i.qty*i.cost) FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE %s" % ok, (fr, to))
+        rt = val("SELECT SUM(ri.taxable) FROM sale_return_items ri JOIN sale_returns r ON r.id=ri.return_id WHERE date(r.date)>=? AND date(r.date)<=?", (fr, to))
+        rc = val("""SELECT SUM(ri.qty*ri.cost) FROM sale_return_items ri JOIN sale_returns r ON r.id=ri.return_id
+                    WHERE r.restock=1 AND date(r.date)>=? AND date(r.date)<=?""", (fr, to))
+        exp = rows("SELECT category, ROUND(SUM(amount),2) a FROM expenses WHERE date>=? AND date<=? GROUP BY category ORDER BY a DESC", (fr, to))
+        tot_exp = sum(e["a"] for e in exp)
+        net_sales = taxable - rt
+        gp = net_sales - (cogs - rc)
+        out = [["Gross sales (incl. GST)", r2(gross)], ["  Discounts & points given", r2(disc)], ["  GST collected", r2(gst)],
+               ["Sales (ex-GST)", r2(taxable)], ["  Less: returns (ex-GST)", r2(-rt)], ["Net sales", r2(net_sales)],
+               ["Cost of goods sold", r2(-(cogs - rc))], ["GROSS PROFIT", r2(gp)],
+               ["Gross margin %", round(gp / net_sales * 100, 2) if net_sales else 0]]
+        out += [["  Expense: " + e["category"], -e["a"]] for e in exp]
+        out += [["Total expenses", r2(-tot_exp)], ["NET PROFIT", r2(gp - tot_exp)]]
+    elif kind == "expenses":
+        cols = ["Category", "Entries", "Amount"]
+        data = rows("SELECT category c, COUNT(*) n, ROUND(SUM(amount),2) a FROM expenses WHERE date>=? AND date<=? GROUP BY c ORDER BY a DESC", (fr, to))
+        out = [[r["c"], r["n"], r["a"]] for r in data]
+    elif kind == "purchases":
+        cols = ["Date", "Purchase", "Supplier", "Bill no", "Total", "Paid", "Due"]
+        data = rows("""SELECT pu.*, s.name sn FROM purchases pu LEFT JOIN suppliers s ON s.id=pu.supplier_id
+                       WHERE pu.date>=? AND pu.date<=? ORDER BY pu.date DESC""", (fr, to))
+        out = [[r["date"], "PUR-%d" % r["id"], r["sn"], r["bill_no"], r["total"], r["paid"], r2(r["total"] - r["paid"])] for r in data]
+    elif kind == "returns":
+        cols = ["Date", "Credit note", "Invoice", "Customer", "Refund", "Restocked", "Amount"]
+        data = rows("""SELECT r.*, s.invoice_no, c.name cn FROM sale_returns r LEFT JOIN sales s ON s.id=r.sale_id LEFT JOIN customers c ON c.id=s.customer_id
+                       WHERE date(r.date)>=? AND date(r.date)<=? ORDER BY r.id DESC""", (fr, to))
+        out = [[r["date"], r["cn_no"], r["invoice_no"], r["cn"] or "Walk-in", r["refund_mode"], "Yes" if r["restock"] else "No", r["amount"]] for r in data]
+    elif kind == "daybook":
+        cols = ["Time", "Type", "Ref", "Party", "Mode", "In", "Out"]
+        data = rows("""
+          SELECT s.date t, 'Sale' ty, s.invoice_no ref, COALESCE(c.name,'Walk-in') party, sp.mode m, sp.amount i, 0 o
+            FROM sale_payments sp JOIN sales s ON s.id=sp.sale_id LEFT JOIN customers c ON c.id=s.customer_id WHERE %s
+          UNION ALL SELECT r.date, 'Sale return', r.cn_no, COALESCE(c.name,'Walk-in'), r.refund_mode, 0, r.amount
+            FROM sale_returns r JOIN sales s ON s.id=r.sale_id LEFT JOIN customers c ON c.id=s.customer_id
+            WHERE r.refund_mode<>'adjust' AND date(r.date)>=? AND date(r.date)<=?
+          UNION ALL SELECT p.date, CASE WHEN p.party_type='customers' THEN 'Payment received' ELSE 'Payment to supplier' END, 'PAY-'||p.id,
+            COALESCE(c.name, su.name), p.mode, CASE WHEN p.party_type='customers' THEN p.amount ELSE 0 END, CASE WHEN p.party_type='suppliers' THEN p.amount ELSE 0 END
+            FROM payments p LEFT JOIN customers c ON p.party_type='customers' AND c.id=p.party_id
+            LEFT JOIN suppliers su ON p.party_type='suppliers' AND su.id=p.party_id WHERE date(p.date)>=? AND date(p.date)<=?
+          UNION ALL SELECT pu.created_at, 'Purchase (paid)', 'PUR-'||pu.id, su.name, pu.paid_mode, 0, pu.paid
+            FROM purchases pu LEFT JOIN suppliers su ON su.id=pu.supplier_id WHERE pu.paid>0 AND pu.date>=? AND pu.date<=?
+          UNION ALL SELECT r.date, 'Supplier refund', r.dn_no, su.name, r.refund_mode, r.amount, 0
+            FROM purchase_returns r LEFT JOIN suppliers su ON su.id=r.supplier_id WHERE r.refund_mode<>'adjust' AND date(r.date)>=? AND date(r.date)<=?
+          UNION ALL SELECT e.date||' '||substr(e.created_at,12), 'Expense', e.category, e.note, e.mode, 0, e.amount
+            FROM expenses e WHERE e.date>=? AND e.date<=?
+          ORDER BY 1""" % ok, (fr, to) * 6)
+        out = [[r["t"], r["ty"], r["ref"], r["party"], (r["m"] or "").upper(), r["i"] or "", r["o"] or ""] for r in data]
+        tin, tout = sum(r["i"] or 0 for r in data), sum(r["o"] or 0 for r in data)
+        out.append(["", "TOTAL", "", "", "", r2(tin), r2(tout)])
     elif kind == "stock_valuation":
-        cols = ["Product", "Category", "Stock", "Unit", "Cost", "Value"]
-        data = rows("SELECT name,category,stock,unit,cost,ROUND(stock*cost,2) v FROM products WHERE active=1 ORDER BY v DESC")
-        out = [[r["name"], r["category"], r["stock"], r["unit"], r["cost"], r["v"]] for r in data]
+        cols = ["Product", "Category", "Stock", "Unit", "Cost", "Value (cost)", "Value (MRP)"]
+        data = rows("SELECT name,category,stock,unit,cost,ROUND(stock*cost,2) v, ROUND(stock*mrp,2) vm FROM products WHERE active=1 ORDER BY v DESC")
+        out = [[r["name"], r["category"], r["stock"], r["unit"], r["cost"], r["v"], r["vm"]] for r in data]
+        out.append(["TOTAL", "", "", "", "", r2(sum(r["v"] for r in data)), r2(sum(r["vm"] for r in data))])
+    elif kind == "dead_stock":
+        cols = ["Product", "Stock", "Value (cost)", "Last sold"]
+        data = rows("""SELECT p.name, p.stock, ROUND(p.stock*p.cost,2) v,
+                       (SELECT MAX(s.date) FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE i.product_id=p.id AND s.status='completed') ls
+                       FROM products p WHERE p.active=1 AND p.stock>0 AND p.id NOT IN
+                       (SELECT i.product_id FROM sale_items i JOIN sales s ON s.id=i.sale_id WHERE %s) ORDER BY v DESC""" % ok, (fr, to))
+        out = [[r["name"], r["stock"], r["v"], r["ls"] or "Never"] for r in data]
     elif kind == "low_stock":
         cols = ["Product", "Stock", "Reorder level", "Unit"]
         data = rows("SELECT name,stock,reorder,unit FROM products WHERE active=1 AND stock<=reorder ORDER BY stock")
         out = [[r["name"], r["stock"], r["reorder"], r["unit"]] for r in data]
     elif kind == "expiry":
-        cols = ["Product", "Expiry", "Stock"]
-        data = rows("SELECT name,expiry,stock FROM products WHERE active=1 AND expiry<>'' ORDER BY expiry")
-        out = [[r["name"], r["expiry"], r["stock"]] for r in data]
+        cols = ["Product", "Expiry", "Stock", "Days left"]
+        data = rows("SELECT name,expiry,stock, CAST(julianday(expiry)-julianday('now','localtime') AS INTEGER) dl FROM products WHERE active=1 AND expiry<>'' ORDER BY expiry")
+        out = [[r["name"], r["expiry"], r["stock"], r["dl"]] for r in data]
     elif kind == "customer_dues":
-        cols = ["Customer", "Phone", "Outstanding"]
-        data = rows("SELECT name,phone,balance FROM customers WHERE active=1 AND balance>0 ORDER BY balance DESC")
-        out = [[r["name"], r["phone"], r["balance"]] for r in data]
+        cols = ["Customer", "Phone", "Outstanding", "Credit limit", "Points"]
+        data = rows("SELECT name,phone,balance,credit_limit,points FROM customers WHERE active=1 AND balance>0.005 ORDER BY balance DESC")
+        out = [[r["name"], r["phone"], r["balance"], r["credit_limit"] or "-", r["points"]] for r in data]
+    elif kind == "top_customers":
+        cols = ["Customer", "Phone", "Invoices", "Total spent", "Last visit"]
+        data = rows("""SELECT c.name, c.phone, COUNT(*) n, ROUND(SUM(s.total),2) t, MAX(s.date) lv FROM sales s JOIN customers c ON c.id=s.customer_id
+                       WHERE %s GROUP BY c.id ORDER BY t DESC LIMIT 100""" % ok, (fr, to))
+        out = [[r["name"], r["phone"], r["n"], r["t"], r["lv"]] for r in data]
     elif kind == "supplier_dues":
         cols = ["Supplier", "Phone", "Payable"]
-        data = rows("SELECT name,phone,balance FROM suppliers WHERE active=1 AND balance>0 ORDER BY balance DESC")
+        data = rows("SELECT name,phone,balance FROM suppliers WHERE active=1 AND balance>0.005 ORDER BY balance DESC")
         out = [[r["name"], r["phone"], r["balance"]] for r in data]
     else:
         raise ApiError("Unknown report", 404)

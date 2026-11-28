@@ -20,6 +20,9 @@ async function proxy(request, env, url) {
   } catch (e) {
     return json(502, 'Backend is unreachable - it may be waking up, retry in a minute');
   }
+  if (resp.headers.get('x-render-routing') === 'no-server') {
+    return json(503, 'Backend server not found at ' + backend + ' - deploy it on Render or fix BACKEND_URL');
+  }
   const out = new Response(resp.body, resp);
   out.headers.set('Cache-Control', 'no-store');
   return out;

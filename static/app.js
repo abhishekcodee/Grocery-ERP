@@ -12,15 +12,19 @@ let ME = {}, CFG = {};
 const RANK = {cashier: 1, manager: 2, admin: 3};
 const can = r => (RANK[ME.role] || 0) >= RANK[r];
 
+let ROUTE_SEQ = 0;  // bumped on every page change; GET responses for an old page are dropped
 async function api(method, url, body) {
+  const seq = ROUTE_SEQ;
   const r = await fetch(url, {method, headers: {'Content-Type': 'application/json'}, body: body ? JSON.stringify(body) : undefined});
   let data = {};
   try { data = await r.json(); } catch (e) {}
   if (r.status === 401 && url !== '/api/login') { showLogin(); throw new Error('Please sign in'); }
   if (!r.ok) throw new Error(data.error || ('Error ' + r.status));
+  if (method === 'GET' && seq !== ROUTE_SEQ) throw new Error('stale');
   return data;
 }
 function toast(msg, err) {
+  if (msg === 'stale') return;
   const d = document.createElement('div');
   if (err) d.className = 'e';
   d.textContent = msg;
@@ -131,12 +135,13 @@ async function start() {
   route();
 }
 async function route() {
+  ROUTE_SEQ++;
   const p = (location.hash || '').slice(1);
   const ok = visiblePages().filter(x => x.length > 1);
   const page = ok.find(x => x[0] === p) ? p : (can('manager') ? 'dashboard' : 'pos');
   document.querySelectorAll('nav a[data-p]').forEach(a => a.classList.toggle('on', a.dataset.p === page));
   main.innerHTML = '<p class="mute">Loading…</p>';
-  try { await PAGE[page](); } catch (e) { if (e.message !== 'Please sign in') main.innerHTML = `<p class="low">${esc(e.message)}</p>`; }
+  try { await PAGE[page](); } catch (e) { if (e.message !== 'Please sign in' && e.message !== 'stale') main.innerHTML = `<p class="low">${esc(e.message)}</p>`; }
 }
 window.addEventListener('hashchange', route);
 

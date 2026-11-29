@@ -840,7 +840,7 @@ def p_restore_all():
     f = request.files.get("file")
     if not f:
         raise ApiError("Choose the backup .zip file")
-    tmp = tempfile.mkdtemp()
+    tmp = tempfile.mkdtemp(dir=DATA_DIR)
     try:
         zpath = os.path.join(tmp, "in.zip")
         f.save(zpath)
@@ -872,8 +872,9 @@ def p_restore_all():
                 mc.execute("UPDATE shops SET db_file=? WHERE slug=?", ("%s-legacy.db" % slug, slug))
         mc.commit()
         mc.close()
-        for n in shop_files:
-            os.replace(os.path.join(tmp, n), os.path.join(SHOPS_DIR, os.path.basename(n)))
+        import shutil
+        for n in shop_files:  # copy, not rename: the temp folder can be on another disk than DATA_DIR
+            shutil.copyfile(os.path.join(tmp, n), os.path.join(SHOPS_DIR, os.path.basename(n)))
         _sqlite_copy(mpath, MASTER_DB)
         _READY.clear()
         init_master()

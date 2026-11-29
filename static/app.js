@@ -122,7 +122,7 @@ document.addEventListener('toggle', e => {  // position the menu (fixed, so tabl
 }, true);
 document.addEventListener('click', e => { document.querySelectorAll('details.more[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.pop button, .pop a')) d.open = false; }); });
 addEventListener('scroll', () => document.querySelectorAll('details.more[open]').forEach(d => d.open = false), true);
-const table = (cols, body, empty = 'Nothing here yet.') => `<table><tr>${cols.map(c => { const [t, cl] = Array.isArray(c) ? c : [c, '']; return `<th class="${cl}">${t}</th>`; }).join('')}</tr>${body}</table>` + (body ? '' : `<div class="empty">${ic('inbox', 30)}<p>${empty}</p></div>`);
+const table = (cols, body, empty = 'Nothing here yet.') => `<table><tr>${cols.map(c => { const [t, cl] = Array.isArray(c) ? c : [c, '']; return `<th class="${cl}">${t}</th>`; }).join('')}</tr>${body}</table>` + (body ? '' : `<div class="empty">${ic('inbox', 30)}<p>${empty}</p><button type="button" class="btn p empty-add" hidden onclick="clickAdd()"></button></div>`);
 function tabs(el, list, active) {
   el.innerHTML = `<div class="tabs">${list.map(([k, t]) => `<button class="tab" data-t="${k}">${t}</button>`).join('')}</div><div class="tabbody"></div>`;
   const go = k => { el.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.t === k)); const t = list.find(x => x[0] === k); guard(() => t[2](el.querySelector('.tabbody')))(); };
@@ -248,6 +248,7 @@ async function route() {
   document.querySelectorAll('nav a[data-p]').forEach(a => a.classList.toggle('on', a.dataset.p === page));
   document.body.classList.remove('nav-open');
   document.querySelectorAll('.ov').forEach(o => o.remove());
+  ADD_BTN = null; const oldFab = $('#fab'); if (oldFab) oldFab.remove();
   topbar(page);
   main.innerHTML = '<div class="empty"><p>Loading…</p></div>';
   bottomNav(page);
@@ -298,6 +299,14 @@ function bottomNav(page) {
     (ME.platform ? '' : `<button type="button" id="bnMore">${ic('settings', 20)}<span>More</span></button>`);
   if ($('#bnMore')) $('#bnMore').onclick = () => document.body.classList.add('nav-open');
 }
+/* the page's main "+ Add ..." action: shown in the header, in empty lists and as a floating button on phones */
+let ADD_BTN = null;
+window.clickAdd = () => ADD_BTN && ADD_BTN.click();
+function fillEmptyAdd() {
+  if (!ADD_BTN) return;
+  main.querySelectorAll('.empty-add[hidden]').forEach(b => { if (b.closest('.modal')) return; b.innerHTML = ADD_BTN.innerHTML; b.hidden = false; });
+}
+new MutationObserver(fillEmptyAdd).observe(main, {childList: true, subtree: true});
 function decorateHead(page) {
   const h = main.querySelector(':scope > h2:first-child');
   if (!h) return;
@@ -307,7 +316,12 @@ function decorateHead(page) {
   h.replaceWith(ph);
   if (row && row.classList.contains('row')) {
     const acts = [...row.children].filter(el => el.matches('.btn.p') && /^\+/.test(el.textContent.trim()));
-    if (acts.length) { const box = document.createElement('div'); box.className = 'acts'; box.style.margin = 0; acts.forEach(el => { el.innerHTML = ic('plus', 16) + esc(el.textContent.trim().replace(/^\+\s*/, '')); box.appendChild(el); }); ph.appendChild(box); }
+    if (acts.length) { const box = document.createElement('div'); box.className = 'acts'; box.style.margin = 0; acts.forEach(el => { el.innerHTML = ic('plus', 16) + `<span>${esc(el.textContent.trim().replace(/^\+\s*/, ''))}</span>`; box.appendChild(el); }); ph.appendChild(box);
+      ADD_BTN = acts[0];
+      const fab = document.createElement('button'); fab.id = 'fab'; fab.type = 'button'; fab.innerHTML = ADD_BTN.innerHTML; fab.onclick = () => ADD_BTN.click();
+      document.body.appendChild(fab);
+      fillEmptyAdd();
+    }
   }
 }
 
@@ -707,10 +721,10 @@ function partyPage(kind, label, payLabel) {
     const load = guard(async () => {
       list = await api('GET', `/api/${kind}?q=${encodeURIComponent($('#cq').value)}`);
       const shown = $('#cdue').checked ? list.filter(c => c.balance > 0.005) : list;
-      $('#csum').textContent = `${shown.length} ${label.toLowerCase()}s · total ${cust ? 'receivable' : 'payable'} ${money(shown.reduce((a, c) => a + Math.max(0, c.balance), 0))}`;
+      $('#csum').innerHTML = `<span>${label}s</span>: ${shown.length} · <span>${cust ? 'Total udhaar to collect' : 'Total you owe'}</span> ${money(shown.reduce((a, c) => a + Math.max(0, c.balance), 0))}`;
       $('#clist').innerHTML = table(['Name', 'Phone', 'Address', 'GSTIN', ...(cust ? [['Credit limit', 'r'], ['Points', 'r']] : []), [cust ? 'Owes you' : 'You owe', 'r'], ''],
         shown.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td>${esc(c.address)}</td><td class="mute">${esc(c.gstin)}</td>${cust ? `<td class="r mute">${c.credit_limit ? money(c.credit_limit) : '-'}</td><td class="r">${qtyf(c.points)}</td>` : ''}<td class="r ${c.balance > 0.005 ? 'warn' : c.balance < -0.005 ? 'ok' : ''}">${money(c.balance)}</td>
-        <td class="r nw">${c.balance > 0.005 ? `<button class="btn sm p" data-pay="${c.id}">${payLabel}</button> ` : ''}<button class="btn sm" data-st="${c.id}">Ledger</button> ${more(`${c.balance > 0.005 && c.phone && cust ? `<a target="_blank" href="${waLink(c.phone, `Namaste ${c.name}, ${CFG.shop_name} par aapka ${money(c.balance)} baaki hai. Kripya jald bhugtan karein. Dhanyavaad!`)}">WhatsApp reminder</a>` : ''}${cust ? `<button data-bills="${c.id}">Bill history</button>` : ''}${mgr ? `<button data-edit="${c.id}">Edit details</button><button class="d" data-del="${c.id}">Delete</button>` : ''}`)}</td></tr>`).join(''), `No ${label.toLowerCase()}s found.`);
+        <td class="r nw">${c.balance > 0.005 ? `<button class="btn sm p" data-pay="${c.id}">${payLabel}</button> ` : ''}<button class="btn sm" data-st="${c.id}">Ledger</button> ${more(`${c.balance > 0.005 && c.phone && cust ? `<a target="_blank" href="${waLink(c.phone, `Namaste ${c.name}, ${CFG.shop_name} par aapka ${money(c.balance)} baaki hai. Kripya jald bhugtan karein. Dhanyavaad!`)}">WhatsApp reminder</a>` : ''}${cust ? `<button data-bills="${c.id}">Bill history</button>` : ''}${mgr ? `<button data-edit="${c.id}">Edit details</button><button class="d" data-del="${c.id}">Delete</button>` : ''}`)}</td></tr>`).join(''), `No ${label.toLowerCase()}s yet.`);
       const on = (attr, fn) => $('#clist').querySelectorAll(`[data-${attr}]`).forEach(b => b.onclick = () => fn(list.find(x => x.id == b.dataset[attr])));
       on('edit', form); on('st', c => statement(kind, c)); on('bills', c => customerBills(c));
       on('del', guard(async c => { if (confirm('Delete ' + c.name + '?')) { await api('DELETE', `/api/${kind}/${c.id}`); toast('Deleted'); load(); } }));

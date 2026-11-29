@@ -356,6 +356,16 @@ details.more .pop .d:hover{background:var(--red-50)}
 /* optional fields box */
 .morebox{margin-top:14px;border:1px dashed var(--line);border-radius:10px;padding:10px 14px}
 .morebox summary{cursor:pointer;font-weight:600;color:var(--brand);font-size:14px;padding:4px 0}
+/* floating add button (phones) */
+#fab{display:none}
+@media(max-width:960px){
+  #fab{display:flex;align-items:center;gap:8px;position:fixed;right:16px;bottom:calc(84px + env(safe-area-inset-bottom));z-index:26;border:0;border-radius:99px;
+    padding:14px 20px;background:var(--brand);color:var(--brand-ink);font-weight:700;font-size:15px;box-shadow:0 8px 24px rgba(21,128,61,.4);cursor:pointer}
+  #fab:active{transform:scale(.97)}
+  body.nav-open #fab,#app[style*="none"]~#fab{display:none}
+  .ph .acts{width:100%}.ph .acts .btn{flex:1;min-height:46px;font-size:15px}
+}
+.empty .empty-add{margin-top:8px}
 /* help steps */
 .steps{margin:10px 0 4px;padding-left:22px;line-height:1.7}.steps li{margin-bottom:4px}
 /* login tabs & password eye */

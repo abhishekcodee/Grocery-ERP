@@ -44,6 +44,8 @@ const ICONS = {
   paudit: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/>',
   paccount: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   godowns: '<path d="M22 8.35V20a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8.35A2 2 0 0 1 3.26 6.5l8-3.2a2 2 0 0 1 1.48 0l8 3.2A2 2 0 0 1 22 8.35Z"/><path d="M6 18h12M6 14h12"/><rect x="6" y="10" width="12" height="12"/>',
+  help: '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/>',
   clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>', whatsapp: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
 };
 const ic = (n, s = 18) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -168,14 +170,15 @@ const findProd = (prods, label) => { const v = label.trim().toLowerCase(); retur
 
 /* ---------- auth / shell ---------- */
 const PAGES = [
-  ['Sell'], ['dashboard', 'Dashboard', 'manager'], ['pos', 'Billing (POS)', 'cashier'], ['sales', 'Sales & Returns', 'cashier'], ['register', 'Cash register', 'cashier'],
-  ['Inventory'], ['products', 'Products', 'manager'], ['stock', 'Stock & batches', 'manager'], ['godowns', 'Godowns', 'manager'], ['purchases', 'Purchases', 'manager'],
-  ['Parties'], ['customers', 'Customers', 'cashier'], ['suppliers', 'Suppliers', 'manager'],
-  ['Accounts'], ['expenses', 'Expenses', 'manager'], ['reports', 'Reports', 'manager'],
-  ['Admin'], ['users', 'Users', 'admin'], ['activity', 'Activity log', 'admin'], ['settings', 'Settings', 'cashier'],
+  ['Sell'], ['dashboard', 'Home', 'manager'], ['pos', 'New Bill', 'cashier'], ['sales', 'Bills & Returns', 'cashier'], ['register', 'Cash Box', 'cashier'],
+  ['Items & stock'], ['products', 'Items', 'manager'], ['purchases', 'Buy Stock', 'manager'], ['stock', 'Stock', 'manager'], ['godowns', 'Godowns', 'manager', 'adv'],
+  ['People'], ['customers', 'Customers', 'cashier'], ['suppliers', 'Suppliers', 'manager'], ['users', 'Staff', 'admin'],
+  ['Money'], ['expenses', 'Expenses', 'manager'], ['reports', 'Reports', 'manager'],
+  ['Shop'], ['help', 'Help', 'cashier'], ['settings', 'Settings', 'cashier'], ['activity', 'History', 'admin', 'adv'],
 ];
-const PLATFORM_PAGES = [['Platform'], ['shops', 'Shops'], ['paudit', 'Activity log'], ['paccount', 'My account']];
-const visiblePages = () => ME.platform ? PLATFORM_PAGES : PAGES.filter(p => p.length === 1 || can(p[2]));
+const ADV = () => CFG.simple_mode === '0';  // extra features (godowns, batches, supplier orders, more reports)
+const PLATFORM_PAGES = [['Platform'], ['shops', 'Shops'], ['paudit', 'History'], ['paccount', 'My account'], ['help', 'Help']];
+const visiblePages = () => ME.platform ? PLATFORM_PAGES : PAGES.filter(p => p.length === 1 || (can(p[2]) && (p[3] !== 'adv' || ADV())));
 
 const lsGet = k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
@@ -188,6 +191,8 @@ function setLoginMode(plat) {
   $('#lu').placeholder = plat ? 'you@example.com' : 'e.g. ravi';
 }
 document.querySelectorAll('.ltabs button').forEach(b => b.onclick = () => { const plat = b.dataset.mode === 'platform'; setLoginMode(plat); lsSet('login_mode', plat ? 'platform' : ''); $('#le').textContent = ''; (plat ? $('#lu') : ($('#ls').value ? $('#lu') : $('#ls'))).focus(); });
+document.querySelectorAll('.lsw [data-l]').forEach(b => { b.classList.toggle('on', b.dataset.l === LANG.get()); b.onclick = () => LANG.set(b.dataset.l); });
+const roleLabel = r => ({admin: 'Owner', manager: 'Manager', cashier: 'Cashier', platform: 'App owner'})[r] || r;
 $('#lpeye').onclick = () => { const i = $('#lp'); i.type = i.type === 'password' ? 'text' : 'password'; $('#lpeye').style.color = i.type === 'text' ? 'var(--brand)' : ''; i.focus(); };
 async function signOut() {
   try { await api('POST', '/api/logout'); } catch (e) {}
@@ -229,7 +234,7 @@ async function start() {
   const initials = who.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
   $('#nav').innerHTML = `<div class="brand"><div class="logo">${ic('basket', 20)}</div><div><b>${esc(CFG.shop_name || 'Grocery ERP')}</b><span>${ME.platform ? 'Grocery ERP · all shops' : 'Shop code: ' + esc((ME.shop || {}).code || '')}</span></div></div>
     <nav class="menu">${vp.map(p => p.length === 1 ? `<div class="sec">${p[0]}</div>` : `<a data-p="${p[0]}" href="#${p[0]}">${ic(p[0])}<span>${p[1]}</span></a>`).join('')}</nav>
-    <div class="me"><div class="av">${esc(initials)}</div><div><b>${esc(who)}</b><span>${esc(ME.role)}</span></div><button id="logout" title="Sign out" aria-label="Sign out">${ic('logout')}</button></div>`;
+    <div class="me"><div class="av">${esc(initials)}</div><div><b>${esc(who)}</b><span>${roleLabel(ME.role)}</span></div><button id="logout" title="Sign out" aria-label="Sign out">${ic('logout')}</button></div>`;
   $('#logout').onclick = signOut;
   $('#menuBtn').onclick = () => document.body.classList.toggle('nav-open');
   $('#scrim').onclick = () => document.body.classList.remove('nav-open');
@@ -251,13 +256,14 @@ async function route() {
 window.addEventListener('hashchange', route);
 document.addEventListener('click', e => { const m = $('#pmenu'); if (m && !e.target.closest('#pmenu')) m.classList.remove('open'); });
 const PAGE_INFO = {
-  shops: 'Every shop has its own separate database. Create shops, control access and take backups.', paudit: 'Everything done on the platform console', paccount: 'Your platform admin sign-in',
-  dashboard: 'Your store at a glance', pos: 'Scan or tap items to bill', sales: 'Invoices, returns and credit notes',
-  register: 'Open the drawer in the morning, tally it at night', products: 'Your catalogue, prices and stock levels',
-  stock: 'Stock per godown and batch, expiry, transfers and physical counts', godowns: 'Your stores and warehouses, and what each one holds', purchases: 'Supplier bills, purchase orders and returns',
-  customers: 'Udhaar, payments, ledgers and loyalty points', suppliers: 'What you owe, payments and ledgers',
-  expenses: 'Rent, salary, bills and other running costs', reports: 'Sales, profit, GST and stock reports',
-  users: 'Who can sign in and what they can do', activity: 'Who did what, and when', settings: 'Shop details, billing preferences and backups',
+  shops: 'Add shops, stop or allow their access, and keep backups. Every shop has its own separate data.', paudit: 'Everything done here, with date and time.', paccount: 'Change your password.',
+  dashboard: "Today's sales, udhaar and stock - all in one place.", pos: 'Tap items or scan barcodes, then save the bill.', sales: 'See old bills, print them, or take back returned items.',
+  register: 'Count the cash in the morning and again at night.', products: 'All the items you sell, with price and stock.',
+  stock: 'How much of each item you have. Fix wrong counts here.', godowns: 'Your shops and storerooms, and the stock in each.', purchases: 'Add stock when it comes from your supplier.',
+  customers: 'Your customers, their udhaar and payments.', suppliers: 'The people you buy from and how much you owe them.',
+  expenses: 'Rent, salary, electricity and other shop costs.', reports: 'Sales, profit and GST - pick a report and dates.',
+  users: 'Add staff and decide what they can do.', activity: 'Who did what, and when.', settings: 'Shop name, bill settings, language and password.',
+  help: 'Simple steps for everyday work.',
 };
 const theme = () => document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
 function topbar(page) {
@@ -267,22 +273,27 @@ function topbar(page) {
   const d = new Date().toLocaleDateString('en-IN', {weekday: 'short', day: 'numeric', month: 'short'});
   const who = ME.name || ME.user || '';
   const ini = who.split(/\s+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase();
-  $('#tbRight').innerHTML = `<span class="datechip">${d}</span><button class="iconbtn" id="themeBtn" title="Toggle dark mode" aria-label="Toggle dark mode">${ic(theme() === 'dark' ? 'sun' : 'moon')}</button>` +
+  $('#tbRight').innerHTML = `<span class="datechip">${d}</span><a class="iconbtn" href="#help" title="Help" aria-label="Help">${ic('help')}</a><button class="iconbtn" id="themeBtn" title="Toggle dark mode" aria-label="Toggle dark mode">${ic(theme() === 'dark' ? 'sun' : 'moon')}</button>` +
     (page !== 'pos' && !ME.platform ? `<a class="btn p" href="#pos">${ic('plus', 16)}<span class="lbl">New bill</span></a>` : '') +
     `<button class="avbtn" id="avBtn" aria-haspopup="true" aria-label="Account menu"><span class="av">${esc(ini)}</span><span class="nm">${esc(who.split(' ')[0])}</span></button>
-    <div class="pmenu" id="pmenu"><div class="who"><b>${esc(who)}</b><span>${ME.platform ? 'Platform admin · ' + esc(ME.user) : esc(ME.role) + ' · shop ' + esc((ME.shop || {}).code || '')}</span></div>
+    <div class="pmenu" id="pmenu"><div class="who"><b>${esc(who)}</b><span>${ME.platform ? 'App owner · ' + esc(ME.user) : roleLabel(ME.role) + ' · ' + esc((ME.shop || {}).code || '')}</span></div>
       <a href="#${ME.platform ? 'paccount' : 'settings'}">${ic('paccount', 16)} ${ME.platform ? 'My account & password' : 'Settings & password'}</a>
+      <button id="pmLang">${ic('globe', 16)} ${LANG.get() === 'hi' ? 'English' : 'हिंदी में देखें'}</button>
       <button id="pmTheme">${ic(theme() === 'dark' ? 'sun' : 'moon', 16)} ${theme() === 'dark' ? 'Light' : 'Dark'} mode</button>
       <button class="d" id="pmOut">${ic('logout', 16)} Sign out</button></div>`;
   $('#avBtn').onclick = e => { e.stopPropagation(); $('#pmenu').classList.toggle('open'); };
   $('#pmOut').onclick = signOut;
+  $('#pmLang').onclick = () => LANG.set(LANG.get() === 'hi' ? 'en' : 'hi');
   $('#pmTheme').onclick = () => $('#themeBtn').click();
   $('#themeBtn').onclick = () => { const t = theme() === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch (e) {} topbar(page); };
 }
 const BNAV_ICON = {dashboard: 'dashboard', pos: 'pos', sales: 'sales', products: 'products', customers: 'customers', register: 'register', shops: 'shops', paudit: 'paudit', paccount: 'paccount'};
+/* open a page, then do something on it (e.g. open its form) */
+window.goDo = (page, fn) => { const run = async () => { for (let i = 0; i < 40 && main.querySelector('.empty') && main.textContent.includes('Loading'); i++) await new Promise(r => setTimeout(r, 100)); await new Promise(r => setTimeout(r, 150)); guard(fn)(); };
+  if (location.hash === '#' + page) run(); else { location.hash = '#' + page; setTimeout(run, 200); } };
 function bottomNav(page) {
   const keys = ME.platform ? ['shops', 'paudit', 'paccount'] : can('manager') ? ['dashboard', 'pos', 'sales', 'products'] : ['pos', 'sales', 'customers', 'register'];
-  const label = k => ({dashboard: 'Home', pos: 'Billing', sales: 'Sales', products: 'Products', customers: 'Customers', register: 'Register', shops: 'Shops', paudit: 'Activity', paccount: 'Account'}[k]);
+  const label = k => ({dashboard: 'Home', pos: 'New Bill', sales: 'Bills', products: 'Items', customers: 'Customers', register: 'Cash Box', shops: 'Shops', paudit: 'History', paccount: 'Account'}[k]);
   $('#bnav').innerHTML = keys.map(k => `<a href="#${k}" class="${k === page ? 'on' : ''}">${ic(BNAV_ICON[k], 20)}<span>${label(k)}</span></a>`).join('') +
     (ME.platform ? '' : `<button type="button" id="bnMore">${ic('settings', 20)}<span>More</span></button>`);
   if ($('#bnMore')) $('#bnMore').onclick = () => document.body.classList.add('nav-open');
@@ -313,14 +324,20 @@ async function pageDashboard() {
   const modeTot = modes.reduce((a, m) => a + m[1], 0) || 1;
   const topMax = Math.max(1, ...d.top_products.map(p => p.amount));
   const empty = (t, i = 'inbox') => `<div class="empty" style="padding:22px 8px">${ic(i, 26)}<p>${t}</p></div>`;
-  main.innerHTML = `<h2>${greet}, ${esc((ME.name || ME.user).split(' ')[0])}</h2>
-  ${d.register ? '' : `<div class="note">${ic('alert')}<span>Cash register isn't open yet. Open it with today's starting cash to track the drawer.</span><a href="#register">Open register →</a></div>`}
+  const act = (icon, label, sub, onclick) => `<button class="qa" onclick="${onclick}"><span class="qi">${ic(icon, 22)}</span><b>${label}</b><span>${sub}</span></button>`;
+  main.innerHTML = `<h2><span>${greet}</span>, ${esc((ME.name || ME.user).split(' ')[0])}</h2>
+  <div class="ch" style="font-weight:600;margin:0 0 10px">What do you want to do?</div>
+  <div class="qas">${act('pos', 'Make a bill', 'Sell to a customer', "location.hash='#pos'")}${act('purchases', 'Stock arrived ', 'Add new stock from supplier', "goDo('purchases', () => purchaseForm())")}
+    ${act('customers', 'Collect udhaar', 'Take payment from customer', "goDo('customers', () => { const c = document.querySelector('#cdue'); if (c) { c.checked = true; c.dispatchEvent(new Event('change')); } })")}
+    ${act('expenses', 'Add expense', 'Rent, salary, bills…', "goDo('expenses', () => $('#eadd').click())")}${act('products', 'Add a new item', 'Something new to sell', 'productForm()')}
+    ${act('register', 'Close the day ', 'Count cash in the box', "location.hash='#register'")}</div>
+  ${d.register ? '' : `<div class="note">${ic('alert')}<span>The cash box is not started today.</span><a href="#register">Start the day →</a></div>`}
   <div class="kpis">
     ${kpi("Today's sales", money(d.today_sales.v), `${d.today_sales.n} bill${d.today_sales.n === 1 ? '' : 's'} today`, 'sales', 'hero')}
     ${kpi('This month', shortMoney(d.month_sales.v), `${d.month_sales.n} bills · returns ${shortMoney(d.month_returns)}`, 'calendar', 't-blue')}
     ${kpi('Net profit (month)', shortMoney(d.month_net_profit), `Gross ${shortMoney(d.month_profit)} − expenses ${shortMoney(d.month_expenses)}`, 'trend', d.month_net_profit < 0 ? 't-red' : '', d.month_net_profit < 0 ? 'low' : '')}
     ${kpi('Udhaar to collect', shortMoney(d.customer_dues), `You owe suppliers ${shortMoney(d.supplier_dues)}`, 'customers', 't-amber')}
-    ${kpi('Stock value', shortMoney(d.stock_value), `${d.low_stock_count} low · ${d.open_pos} open PO${d.open_pos === 1 ? '' : 's'}`, 'products', 't-violet')}
+    ${kpi('Stock value', shortMoney(d.stock_value), `${d.low_stock_count} <span>items running low</span>`, 'products', 't-violet')}
   </div>
   <div class="dgrid">
     <div class="card s8"><div class="ch"><span>Sales · last 14 days</span><span class="sub">${money(total14)} total</span></div>
@@ -376,21 +393,23 @@ window.productForm = async (id, pre) => {
   if (!PRODUCTS.length) PRODUCTS = await api('GET', '/api/products');
   const p = id ? PRODUCTS.find(x => x.id === id) : {gst: 5, unit: 'pcs', ...(pre || {})};
   modal(id ? 'Edit product' : 'New product', `<div class="form">
-    ${fld('name', 'Name *', p.name, 'text', 'required', 'full')}
-    ${fld('sku', 'SKU (auto if empty)', p.sku)}${fld('barcode', 'Barcode', p.barcode)}
-    ${fld('brand', 'Brand', p.brand)}${fld('category', 'Category', p.category, 'text', 'list="cats"')}<datalist id="cats">${[...new Set(PRODUCTS.map(x => x.category).filter(Boolean))].map(c => `<option>${esc(c)}</option>`).join('')}</datalist>
-    ${sel('unit', 'Unit', UNITS.includes(p.unit) ? UNITS : [p.unit, ...UNITS], p.unit)}${fld('hsn', 'HSN code', p.hsn)}
-    ${fld('mrp', 'MRP', p.mrp, 'number', 'step="0.01" min="0"')}${fld('cost', 'Cost price', p.cost, 'number', 'step="0.01" min="0"')}
-    ${fld('price', 'Selling price (incl. GST) *', p.price, 'number', 'step="0.01" min="0" required')}${sel('gst', 'GST %', GSTS, p.gst)}
-    ${fld('reorder', 'Reorder level', p.reorder, 'number', 'step="any" min="0"')}${id ? `<div><label>Nearest expiry</label><p class="mute" style="margin:9px 0 0">${p.expiry ? esc(p.expiry) : '—'} · tracked per batch</p></div>` : fld('expiry', 'Expiry (opening batch)', '', 'date')}
-    ${id ? '' : fld('stock', 'Opening stock', 0, 'number', 'step="any" min="0"') + fld('batch_no', 'Opening batch no', 'OPENING') + whField('warehouse_id', 'Opening stock godown')}</div>`,
+    ${fld('name', 'Name *', p.name, 'text', 'required placeholder="e.g. Sugar 1kg"', 'full')}
+    ${fld('price', 'Selling price (incl. GST) *', p.price, 'number', 'step="0.01" min="0" required')}${sel('unit', 'Unit', UNITS.includes(p.unit) ? UNITS : [p.unit, ...UNITS], p.unit)}
+    ${id ? '' : fld('stock', 'Opening stock', 0, 'number', 'step="any" min="0"') + whField('warehouse_id', 'Opening stock godown')}
+    ${fld('cost', 'Cost price', p.cost, 'number', 'step="0.01" min="0"')}</div>
+    <details class="morebox" ${pre && pre.barcode ? 'open' : ''}><summary>More details (optional)</summary><div class="form" style="margin-top:12px">
+    ${fld('barcode', 'Barcode', p.barcode)}${fld('sku', 'SKU (auto if empty)', p.sku)}
+    ${fld('category', 'Category', p.category, 'text', 'list="cats"')}<datalist id="cats">${[...new Set(PRODUCTS.map(x => x.category).filter(Boolean))].map(c => `<option>${esc(c)}</option>`).join('')}</datalist>
+    ${fld('mrp', 'MRP', p.mrp, 'number', 'step="0.01" min="0"')}${sel('gst', 'GST %', GSTS, p.gst)}${fld('reorder', 'Reorder level', p.reorder, 'number', 'step="any" min="0"')}
+    ${id ? `<div><label>Nearest expiry</label><p class="mute" style="margin:9px 0 0">${p.expiry ? esc(p.expiry) : '—'}</p></div>` : fld('expiry', 'Expiry (opening batch)', '', 'date')}
+    ${ADV() ? fld('brand', 'Brand', p.brand) : ''}${ADV() || p.hsn ? fld('hsn', 'HSN code', p.hsn) : ''}${!id && ADV() ? fld('batch_no', 'Opening batch no', 'OPENING') : ''}</div></details>`,
     async d => { await api(id ? 'PUT' : 'POST', '/api/products' + (id ? '/' + id : ''), d); toast('Product saved'); if ($('#plist')) loadProducts(); if ($('#pg')) pagePOS(); });
 };
 window.delProduct = guard(async id => { if (!confirm('Delete this product? Past invoices are kept.')) return; await api('DELETE', '/api/products/' + id); toast('Deleted'); loadProducts(); });
 window.adjustForm = async (id, wid, batchId) => {
   const list = await api('GET', '/api/products');
   const {form} = modal('Stock adjustment', `<div class="form">${sel('product_id', 'Product', list.map(p => [p.id, `${p.name} (total ${qtyf(p.stock)} ${p.unit})`]), id, 'full')}
-    ${whField('warehouse_id', 'Godown', wid)}<div class="${WH.length > 1 ? '' : 'full'}"><label>Batch</label><select name="batch_id"></select></div>
+    ${whField('warehouse_id', 'Godown', wid)}<div class="${WH.length > 1 ? '' : 'full'}" ${ADV() ? '' : 'hidden'}><label>Batch</label><select name="batch_id"></select></div>
     ${fld('change', 'Change (+ add / − remove)', '', 'number', 'step="any" required')}${sel('reason', 'Reason', ['Stock count correction', 'Damaged / wastage', 'Expired', 'Self use', 'Free sample', 'Theft / loss', 'Other'], '')}
     <div class="full nb" style="display:none"><div class="form">${fld('batch_no', 'New batch no (optional)', '')}${fld('expiry', 'Expiry (optional)', '', 'date')}</div></div></div>`,
     async d => { await api('POST', '/api/stock/adjust', d); toast('Stock updated'); route(); });
@@ -438,11 +457,12 @@ function labelsForm() {
 /* ---------- stock, batches, transfers ---------- */
 async function pageStock() {
   main.innerHTML = '<h2>Stock & batches</h2><div id="stabs"></div>';
-  tabs($('#stabs'), [['godown', 'By godown', stockByGodown], ['batches', 'Batches & expiry', batchList], ['transfers', 'Transfers', transferList],
-    ['log', 'Movements', stockLog], ['take', 'Stock take', stockTake]]);
+  tabs($('#stabs'), ADV() ? [['godown', 'By godown', stockByGodown], ['batches', 'Batches & expiry', batchList], ['transfers', 'Transfers', transferList],
+    ['log', 'Movements', stockLog], ['take', 'Stock take', stockTake]] : [['godown', 'By godown', stockByGodown], ['take', 'Stock take', stockTake], ['log', 'Movements', stockLog]]);
 }
 async function stockByGodown(el) {
   const r = await api('GET', '/api/reports/stock_godown');
+  if (WH.length < 2) { r.columns = ['Product', 'Unit', 'Stock']; r.rows = r.rows.map(x => [x[0], x[1], x[x.length - 1]]); }  // one godown: just the stock
   el.innerHTML = `<div class="row"><input class="grow" id="sgq" placeholder="Search product"><button class="btn" onclick="adjustForm()">Adjust stock</button>${WH.length > 1 ? '<button class="btn p" onclick="transferForm()">Transfer stock</button>' : ''}</div><div class="card tw" id="sgt"></div>
     ${WH.length > 1 ? '' : '<p class="mute sm">Tip: add more godowns under <a href="#godowns">Godowns</a> to keep stock in several places.</p>'}`;
   const draw = () => { const q = $('#sgq').value.toLowerCase();
@@ -539,7 +559,8 @@ async function pageGodowns() {
 /* ---------- purchases, POs, purchase returns ---------- */
 async function pagePurchases() {
   main.innerHTML = '<h2>Purchases</h2><div id="ptabs"></div>';
-  tabs($('#ptabs'), [['pur', 'Purchase bills', purchaseList], ['po', 'Purchase orders', poList], ['ret', 'Returns to supplier', preturnList]]);
+  tabs($('#ptabs'), ADV() ? [['pur', 'Purchase bills', purchaseList], ['po', 'Purchase orders', poList], ['ret', 'Returns to supplier', preturnList]]
+    : [['pur', 'Purchase bills', purchaseList], ['ret', 'Returns to supplier', preturnList]]);
 }
 async function purchaseList(el) {
   const list = await api('GET', '/api/purchases');
@@ -583,7 +604,7 @@ const lineHead = cols => `<div class="tw"><table class="lines"><tr><th>Product</
 async function purchaseForm(po) {
   const [sups, prods] = await Promise.all([api('GET', '/api/suppliers'), api('GET', '/api/products')]);
   if (!sups.length) return toast('Add a supplier first', true);
-  const cols = ['batch', 'price', 'expiry'];
+  const cols = ADV() ? ['batch', 'price', 'expiry'] : ['price', 'expiry'];
   const m = modal(po ? `Receive PO-${po.id} · ${po.supplier}` : 'New purchase', `<div class="form f4">${sel('supplier_id', 'Supplier', sups.map(s => [s.id, s.name]), po ? po.supplier_id : '')}${fld('bill_no', 'Supplier bill no', '')}
     ${fld('date', 'Date', todayStr(), 'date')}${fld('note', 'Note', '')}${fld('paid', 'Amount paid now', 0, 'number', 'step="0.01" min="0"')}${sel('paid_mode', 'Paid by', ['cash', 'upi', 'bank', 'card'], 'cash')}${whField('warehouse_id', 'Receive into godown')}</div><br>
     ${prodDatalist(prods)}${lineHead(cols)}`,
@@ -626,12 +647,12 @@ async function preturnList(el) {
     const [sups, prods] = await Promise.all([api('GET', '/api/suppliers'), api('GET', '/api/products')]);
     if (!sups.length) return toast('Add a supplier first', true);
     const m = modal('Return goods to supplier', `<div class="form">${sel('supplier_id', 'Supplier', sups.map(s => [s.id, `${s.name} (you owe ${money(s.balance)})`]), '')}${sel('refund_mode', 'Settlement', [['adjust', 'Reduce what I owe (adjust in account)'], ['cash', 'Supplier refunds cash'], ['upi', 'Supplier refunds UPI'], ['bank', 'Supplier refunds bank']], 'adjust')}
-      ${whField('warehouse_id', 'Return from godown')}${fld('note', 'Reason / note', '', 'text', 'placeholder="Damaged, expired, wrong item…"', 'full')}</div><br>${prodDatalist(prods)}${lineHead(['batch'])}`, async d => {
+      ${whField('warehouse_id', 'Return from godown')}${fld('note', 'Reason / note', '', 'text', 'placeholder="Damaged, expired, wrong item…"', 'full')}</div><br>${prodDatalist(prods)}${lineHead(ADV() ? ['batch'] : [])}`, async d => {
       const items = ed.items(); if (!items.length) throw new Error('Add at least one item');
       const r = await api('POST', '/api/purchase-returns', {...d, items});
       toast(r.dn_no + ' saved, stock reduced'); openWin('/print/debit-note/' + r.id); route();
     }, {wide: true, label: 'Save return', nofocus: true});
-    const ed = lineEditor(m.form, prods, ['batch'], null);
+    const ed = lineEditor(m.form, prods, ADV() ? ['batch'] : [], null);
   });
 }
 
@@ -772,8 +793,9 @@ const REPORTS = [['Sales', [['sales_daily', 'Daily sales'], ['sales_product', 'S
   ['Accounts', [['pnl', 'Profit & Loss'], ['daybook', 'Day book (cash/bank in-out)'], ['expenses', 'Expenses by category'], ['purchases', 'Purchase register'], ['customer_dues', 'Customer dues'], ['supplier_dues', 'Supplier dues']]],
   ['GST', [['gst', 'GST summary (by rate)'], ['gst_hsn', 'HSN-wise summary']]],
   ['Stock', [['stock_valuation', 'Stock valuation'], ['stock_godown', 'Stock by godown'], ['batches', 'Batch-wise stock'], ['expiry', 'Expiry list (batch-wise)'], ['transfers', 'Stock transfers'], ['low_stock', 'Low stock'], ['dead_stock', 'Dead stock (not sold in period)']]]];
+const SIMPLE_REPORTS = ['sales_daily', 'sales_product', 'pnl', 'payment_modes', 'expenses', 'customer_dues', 'supplier_dues', 'gst', 'low_stock', 'expiry', 'stock_valuation'];
 async function pageReports() {
-  main.innerHTML = `<h2>Reports</h2><div class="row"><select name="rk" style="width:auto">${REPORTS.map(([g, l]) => `<optgroup label="${g}">${l.map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</optgroup>`).join('')}</select>
+  main.innerHTML = `<h2>Reports</h2><div class="row"><select name="rk" style="width:auto">${REPORTS.map(([g, l]) => [g, l.filter(([k]) => ADV() || SIMPLE_REPORTS.includes(k))]).filter(([, l]) => l.length).map(([g, l]) => `<optgroup label="${LANG.t(g)}">${l.map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</optgroup>`).join('')}</select>
     <select id="rq" style="width:auto"><option value="">Quick range…</option><option value="today">Today</option><option value="yday">Yesterday</option><option value="7">Last 7 days</option><option value="month">This month</option><option value="lmonth">Last month</option><option value="fy">This financial year</option></select>
     <input type="date" id="rf" value="${monthStart()}"><input type="date" id="rt" value="${todayStr()}"><button class="btn p" id="rgo">Run</button><button class="btn" id="rcsv">Export CSV</button><button class="btn" id="rprint">Print</button></div><div class="card tw" id="rout"></div>`;
   let cur = null;
@@ -801,8 +823,8 @@ async function pageReports() {
 async function pageUsers() {
   const list = await api('GET', '/api/users');
   main.innerHTML = `<h2>Users</h2><p class="mute">Cashier: billing, sales list, customers, cash register. Manager: everything except users, activity log, backup and shop settings. Admin: everything.</p>
-    <div class="row"><button class="btn p" id="uadd">+ Add user</button></div><div class="card tw">${table(['Username', 'Name', 'Role', 'Status', ''], list.map(u => `<tr><td>${esc(u.username)}</td><td>${esc(u.name)}</td><td><span class="pill">${esc(u.role)}</span></td><td>${u.active ? 'Active' : '<span class="low">Disabled</span>'}</td><td class="r"><button class="btn sm" data-e="${u.id}">Edit</button></td></tr>`).join(''))}</div>`;
-  const roles = [['cashier', 'Cashier'], ['manager', 'Manager'], ['admin', 'Admin']];
+    <div class="row"><button class="btn p" id="uadd">+ Add user</button></div><div class="card tw">${table(['Username', 'Name', 'Role', 'Status', ''], list.map(u => `<tr><td>${esc(u.username)}</td><td>${esc(u.name)}</td><td><span class="pill nc">${({admin: 'Owner', manager: 'Manager', cashier: 'Cashier'})[u.role] || esc(u.role)}</span></td><td>${u.active ? 'Active' : '<span class="low">Disabled</span>'}</td><td class="r"><button class="btn sm" data-e="${u.id}">Edit</button></td></tr>`).join(''))}</div>`;
+  const roles = [['cashier', 'Cashier - only billing'], ['manager', 'Manager - everything except staff'], ['admin', 'Owner - everything']];
   $('#uadd').onclick = () => modal('New user', `<div class="form">${fld('username', 'Username *', '', 'text', 'required minlength="3" autocomplete="off"')}${fld('name', 'Full name', '')}${sel('role', 'Role', roles, 'cashier')}${fld('password', 'Password * (min 6)', '', 'password', 'required minlength="6" autocomplete="new-password"')}</div>`,
     async d => { await api('POST', '/api/users', d); toast('User created'); route(); });
   main.querySelectorAll('[data-e]').forEach(b => b.onclick = () => { const u = list.find(x => x.id == b.dataset.e);
@@ -823,6 +845,9 @@ async function pageSettings() {
   main.innerHTML = `<h2>Settings</h2><div class="grid g2">
     ${admin ? `<form class="card" id="sf1"><b>Shop details (printed on invoices)</b><div class="form" style="margin-top:10px">
     ${fld('shop_name', 'Shop name', s.shop_name, 'text', '', 'full')}${fld('shop_address', 'Address', s.shop_address, 'text', '', 'full')}${fld('shop_phone', 'Phone', s.shop_phone)}${fld('shop_gstin', 'GSTIN', s.shop_gstin)}${fld('invoice_footer', 'Invoice footer', s.invoice_footer, 'text', '', 'full')}</div><div class="acts"><button class="btn p">Save</button></div></form>
+    <div class="card"><b>Language</b><p class="mute">Choose the language for this phone or computer.</p><div class="seg" style="grid-template-columns:1fr 1fr"><button type="button" data-l="en" class="${LANG.get() === 'en' ? 'on' : ''}">English</button><button type="button" data-l="hi" class="${LANG.get() === 'hi' ? 'on' : ''}">हिंदी</button></div></div>
+    <form class="card" id="sf4"><b>Extra features</b><p class="mute">Most shops don't need these. Turn on to use godowns, batch numbers, orders to suppliers and more reports.</p>
+      <div class="form">${sel('simple_mode', 'Extra features', [['1', 'Off (simple)'], ['0', 'On']], CFG.simple_mode === '0' ? '0' : '1', 'full')}</div><div class="acts"><button class="btn p">Save</button></div></form>
     <form class="card" id="sf3"><b>Billing & loyalty</b><div class="form" style="margin-top:10px">${sel('round_off', 'Round bill total to nearest ₹1', [['1', 'Yes'], ['0', 'No']], s.round_off)}${sel('loyalty_enabled', 'Loyalty points', [['1', 'On'], ['0', 'Off']], s.loyalty_enabled)}
     ${fld('loyalty_earn_per', 'Earn 1 point for every ₹', s.loyalty_earn_per, 'number', 'step="1" min="1"')}${fld('loyalty_point_value', 'Value of 1 point when redeemed ₹', s.loyalty_point_value, 'number', 'step="0.01" min="0"')}</div><div class="acts"><button class="btn p">Save</button></div></form>` : ''}
     <form class="card" id="sf2"><b>Change my password</b><div class="form" style="margin-top:10px">${fld('old', 'Current password', '', 'password', 'required', 'full')}${fld('new', 'New password (min 6)', '', 'password', 'required minlength="6"', 'full')}</div><div class="acts"><button class="btn p">Change</button></div></form>
@@ -833,6 +858,8 @@ async function pageSettings() {
   const saveCfg = guard(async e => { e.preventDefault(); CFG = await api('PUT', '/api/settings', grab(e.target)); toast('Saved'); });
   if (admin) { $('#sf1').onsubmit = saveCfg; $('#sf3').onsubmit = saveCfg; }
   $('#soBtn').onclick = signOut;
+  main.querySelectorAll('[data-l]').forEach(b => b.onclick = () => LANG.set(b.dataset.l));
+  if ($('#sf4')) $('#sf4').onsubmit = guard(async e => { e.preventDefault(); CFG = await api('PUT', '/api/settings', grab(e.target)); toast('Saved'); start(); });
   $('#sf2').onsubmit = guard(async e => { e.preventDefault(); await api('POST', '/api/change-password', grab(e.target)); e.target.reset(); toast('Password changed'); });
 }
 
@@ -846,7 +873,7 @@ async function pagePOS() {
   const cats = [...new Set(POS.products.map(p => p.category).filter(Boolean))].sort();
   main.innerHTML = `<div class="pos"><div><div class="row"><input class="grow" id="ps" placeholder="Search items or scan barcode / SKU  ·  F2" autocomplete="off">
     ${WH.length > 1 ? `<select id="pwh" style="width:auto" title="Billing from godown">${WH.map(w => `<option value="${w.id}" ${w.id === POS.wid ? 'selected' : ''}>Billing from: ${esc(w.name)}</option>`).join('')}</select>` : ''}
-    <button class="btn" id="pcust" title="Add an item that is not in the product list">${ic('plus', 16)} Custom item</button><button class="btn" id="pholds">${ic('clock', 16)} Held bills (${holds.length})</button></div>
+    <button class="btn" id="pcust" title="Add an item that is not in the product list">${ic('plus', 16)} Custom item</button><button class="btn" id="pholds">${ic('clock', 16)} <span>Held bills</span> (${holds.length})</button></div>
     <div class="chips"><button class="chip ${POS.cat ? '' : 'on'}" data-c="">All</button>${cats.map(c => `<button class="chip ${POS.cat === c ? 'on' : ''}" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div><div class="pgrid" id="pg"></div></div>
   <div class="card cart" id="cartbox"><div class="chead">${ic('pos')}<span class="grow">Current bill</span>${POS.holdId ? '<span class="pill o">resumed</span>' : ''}<span class="badge" id="ccount">0</span></div>
     <div class="cbody"><table id="ct"></table>
@@ -984,12 +1011,12 @@ function posRender() {
     (t.disc ? `<div class="tot"><span>Discount</span><span>-${money(t.disc)}</span></div>` : '') + (t.pv ? `<div class="tot"><span>Points (${t.pts})</span><span>-${money(t.pv)}</span></div>` : '') +
     (t.round ? `<div class="tot"><span>Round off</span><span>${t.round > 0 ? '+' : ''}${t.round.toFixed(2)}</span></div>` : '') +
     `<div class="tot b"><span>Total</span><span>${money(t.total)}</span></div>${extra}` + (due > 0.005 && mode !== 'cash' ? `<div class="tot"><span>Goes on udhaar</span><span class="warn">${money(due)}</span></div>` : '') +
-    `<div class="mute sm">Prices include GST${t.savings > 0.005 ? ` · customer saves ${money(t.savings)}` : ''}${earn ? ` · earns ${earn} pts` : ''}</div>`;
+    `<div class="mute sm"><span>Prices include GST</span>${t.savings > 0.005 ? ` · <span>Customer saves</span> ${money(t.savings)}` : ''}${earn ? ` · +${earn} <span>points</span>` : ''}</div>`;
   const nItems = POS.cart.length;
   $('#ccount').textContent = nItems;
-  $('#pco').innerHTML = nItems ? `Charge ${money(t.total)} <kbd>F9</kbd>` : 'Checkout <kbd>F9</kbd>';
+  $('#pco').innerHTML = nItems ? `<span>Save bill</span>&nbsp;${money(t.total)}` : '<span>Save bill</span>';
   $('#cartbar').classList.toggle('hide', !nItems || !!POS.cartVisible);
-  $('#cartbar').innerHTML = `<span>${ic('pos', 18)} ${nItems} item${nItems === 1 ? '' : 's'}</span><span>${money(t.total)} →</span>`;
+  $('#cartbar').innerHTML = `<span>${ic('pos', 18)} ${nItems} <span>${nItems === 1 ? 'item' : 'items'}</span></span><span><span>See bill</span> ${money(t.total)} →</span>`;
 }
 const posCheckout = guard(async () => {
   if (!POS.cart.length) return toast('Cart is empty', true);
@@ -1118,7 +1145,41 @@ async function pageAccount() {
   $('#pf').onsubmit = guard(async e => { e.preventDefault(); await api('POST', '/api/platform/password', {old: e.target.old.value, new: e.target.new.value}); e.target.reset(); toast('Password changed'); });
 }
 
-const PAGE = {shops: pageShops, paudit: pagePAudit, paccount: pageAccount, dashboard: pageDashboard, pos: pagePOS, products: pageProducts, purchases: pagePurchases, sales: pageSales, register: pageRegister,
+const HELP = [
+  {who: 'cashier', en: ['Make a bill', ['Open "New Bill".', 'Tap the items the customer is buying, or scan their barcode.', 'Use − and + to change how many.', 'Choose how the customer pays: Cash, UPI, Card or Udhaar.', 'Press "Save bill". You can print it or send it on WhatsApp.']],
+   hi: ['बिल बनाएं', ['"नया बिल" खोलें।', 'ग्राहक जो सामान ले रहा है उसे दबाएं या बारकोड स्कैन करें।', 'मात्रा बदलने के लिए − और + दबाएं।', 'ग्राहक कैसे पैसे दे रहा है चुनें: नकद, UPI, कार्ड या उधार।', '"बिल सेव करें" दबाएं। आप बिल प्रिंट कर सकते हैं या WhatsApp पर भेज सकते हैं।']], go: 'pos'},
+  {who: 'cashier', en: ['Sell something that is not in the list', ['In "New Bill", press "Loose / other item".', 'Write its name and price.', 'Press "Add to bill".']],
+   hi: ['जो सामान लिस्ट में नहीं है उसे बेचें', ['"नया बिल" में "खुला / दूसरा सामान" दबाएं।', 'उसका नाम और दाम लिखें।', '"बिल में जोड़ें" दबाएं।']], go: 'pos'},
+  {who: 'cashier', en: ['Give udhaar (credit)', ['Make the bill as usual.', 'Choose the customer (or press + to add a new one).', 'Choose "Udhaar" as payment. If they pay a part now, write it in "Paid now".', 'Save the bill. The rest is added to their udhaar.']],
+   hi: ['उधार दें', ['हमेशा की तरह बिल बनाएं।', 'ग्राहक चुनें (नया हो तो + दबाकर जोड़ें)।', 'भुगतान में "उधार" चुनें। अगर कुछ पैसे अभी दिए हैं तो "अभी दिए" में लिखें।', 'बिल सेव करें। बाकी पैसा उनके उधार में जुड़ जाएगा।']], go: 'pos'},
+  {who: 'cashier', en: ['Collect udhaar', ['Open "Customers".', 'Find the customer and press "Take payment".', 'Write how much they paid and press Save.']],
+   hi: ['उधार वसूलें', ['"ग्राहक" खोलें।', 'ग्राहक ढूंढें और "पैसे लें" दबाएं।', 'कितने पैसे दिए वो लिखें और सेव करें।']], go: 'customers'},
+  {who: 'manager', en: ['Add a new item', ['Open "Items" and press "+ Add item".', 'Write the name and selling price. Buying price and stock are optional.', 'Press Save.']],
+   hi: ['नया सामान जोड़ें', ['"सामान" खोलें और "+ सामान जोड़ें" दबाएं।', 'नाम और बिक्री दाम लिखें। खरीद दाम और स्टॉक ज़रूरी नहीं।', 'सेव करें।']], go: 'products'},
+  {who: 'manager', en: ['Stock arrived from supplier', ['Open "Buy Stock" and press "+ Stock arrived".', 'Choose the supplier.', 'Type each item and how many came, with the buying price.', 'Press Save. The stock goes up by itself.']],
+   hi: ['सप्लायर से सामान आया', ['"सामान खरीदें" खोलें और "+ सामान आया" दबाएं।', 'सप्लायर चुनें।', 'हर सामान का नाम, कितना आया और खरीद दाम लिखें।', 'सेव करें। स्टॉक अपने आप बढ़ जाएगा।']], go: 'purchases'},
+  {who: 'manager', en: ['Customer returned an item', ['Open "Bills & Returns" and find the bill.', 'Press ••• then "Return items".', 'Write how many came back and how you gave the money back.', 'Press Save.']],
+   hi: ['ग्राहक ने सामान लौटाया', ['"बिल और वापसी" खोलें और बिल ढूंढें।', '••• दबाएं फिर "सामान वापसी"।', 'कितना लौटाया और पैसे कैसे वापस दिए, लिखें।', 'सेव करें।']], go: 'sales'},
+  {who: 'cashier', en: ['Start and close the day', ['Morning: open "Cash Box", write the cash in the box and press "Start the day".', 'Night: count the cash and write it in "Cash in box now".', 'The app shows if any cash is short or extra. Press "Close the day".']],
+   hi: ['दिन शुरू और बंद करें', ['सुबह: "गल्ला" खोलें, गल्ले में जितना नकद है लिखें और "दिन शुरू करें" दबाएं।', 'रात: नकद गिनें और "अभी गल्ले में नकद" में लिखें।', 'ऐप बताएगा कि नकद कम है या ज़्यादा। "दिन बंद करें" दबाएं।']], go: 'register'},
+  {who: 'admin', en: ['Add staff', ['Open "Staff" and press "+ Add staff".', 'Give a username and password.', 'Choose "Cashier" if they should only make bills.', 'Tell them your shop name, their username and password.']],
+   hi: ['स्टाफ जोड़ें', ['"स्टाफ" खोलें और "+ स्टाफ जोड़ें" दबाएं।', 'यूज़रनेम और पासवर्ड दें।', 'सिर्फ़ बिल बनाना हो तो "कैशियर" चुनें।', 'उन्हें दुकान का नाम, यूज़रनेम और पासवर्ड बताएं।']], go: 'users'},
+  {who: 'manager', en: ['See profit and sales', ['Open "Reports".', 'Pick a report, for example "Profit & Loss".', 'Pick the dates and press Show.']],
+   hi: ['मुनाफ़ा और बिक्री देखें', ['"रिपोर्ट" खोलें।', 'रिपोर्ट चुनें, जैसे "मुनाफ़ा-नुकसान"।', 'तारीख चुनें और "दिखाएं" दबाएं।']], go: 'reports'},
+];
+async function pageHelp() {
+  const hi = LANG.get() === 'hi';
+  const list = ME.platform ? [] : HELP.filter(h => can(h.who));
+  main.innerHTML = `<h2>Help</h2>
+    <div class="card" style="margin-bottom:14px"><b class="nt">${hi ? 'भाषा / Language' : 'Language / भाषा'}</b><div class="seg" style="grid-template-columns:1fr 1fr;margin-top:8px"><button type="button" data-l="en" class="${hi ? '' : 'on'}">English</button><button type="button" data-l="hi" class="${hi ? 'on' : ''}">हिंदी</button></div></div>
+    ${ME.platform ? `<div class="card nt"><b>${hi ? 'दुकान कैसे जोड़ें' : 'How to add a shop'}</b><ol class="steps">${(hi ? ['"दुकानें" खोलें और "+ दुकान जोड़ें" दबाएं।', 'दुकान का नाम, मालिक का फ़ोन, यूज़रनेम और पासवर्ड लिखें।', '"Create shop" दबाएं, फिर लॉगिन की जानकारी WhatsApp पर भेजें।']
+      : ['Open "Shops" and press "+ Add shop".', "Write the shop name, the owner's phone, a username and password.", 'Press "Create shop", then send the login details on WhatsApp.']).map(x => `<li>${esc(x)}</li>`).join('')}</ol></div>` : ''}
+    <div class="grid g2">${list.map(h => { const [t, steps] = hi ? h.hi : h.en; return `<div class="card nt"><b>${esc(t)}</b><ol class="steps">${steps.map(x => `<li>${esc(x)}</li>`).join('')}</ol><div class="acts" style="justify-content:flex-start"><a class="btn sm p" href="#${h.go}">${hi ? 'यहाँ जाएं →' : 'Go there →'}</a></div></div>`; }).join('')}</div>
+    <p class="mute nt" style="margin-top:16px">${hi ? 'अभी भी परेशानी? अपने दुकान मालिक से संपर्क करें।' : 'Still stuck? Ask your shop owner.'}</p>`;
+  main.querySelectorAll('[data-l]').forEach(b => b.onclick = () => LANG.set(b.dataset.l));
+}
+
+const PAGE = {help: pageHelp, shops: pageShops, paudit: pagePAudit, paccount: pageAccount, dashboard: pageDashboard, pos: pagePOS, products: pageProducts, purchases: pagePurchases, sales: pageSales, register: pageRegister,
   customers: partyPage('customers', 'Customer', 'Receive payment'), suppliers: partyPage('suppliers', 'Supplier', 'Pay supplier'),
   stock: pageStock, godowns: pageGodowns, expenses: pageExpenses, reports: pageReports, users: pageUsers, activity: pageActivity, settings: pageSettings};
 

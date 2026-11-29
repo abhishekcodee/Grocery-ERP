@@ -134,7 +134,8 @@ for _t in ("sales", "purchases", "purchase_returns"):
 
 DEFAULT_SETTINGS = {"shop_name": "My Grocery Store", "shop_address": "Main Market Road", "shop_phone": "",
                     "shop_gstin": "", "invoice_footer": "Thank you! Visit again.", "round_off": "1",
-                    "loyalty_enabled": "1", "loyalty_earn_per": "100", "loyalty_point_value": "1"}
+                    "loyalty_enabled": "1", "loyalty_earn_per": "100", "loyalty_point_value": "1",
+                    "simple_mode": "1"}  # 1 = hide extra features (godowns, batches, supplier orders, more reports)
 SETTING_KEYS = tuple(DEFAULT_SETTINGS)
 ROLES = {"cashier": 1, "manager": 2, "admin": 3}
 EXPENSE_CATEGORIES = ["Rent", "Electricity", "Salary", "Transport", "Packaging", "Maintenance", "Tea / Snacks", "Internet / Phone", "Other"]

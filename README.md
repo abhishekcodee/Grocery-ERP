@@ -30,6 +30,15 @@ Multi-shop (multi-tenant) grocery ERP. Flask + SQLite, no build step.
 `DATA_DIR` defaults to `./data` (or the folder of `ERP_DB` if that is set). **It must be on persistent storage in production**
 (on Render: a disk, see below) - otherwise every restart deletes all shops.
 
+## Easy to use
+
+* **English / हिंदी:** switch on the login page, in the profile menu, Settings or Help. Labels use everyday words
+  (New Bill, Items, Buy Stock, Khata, Cash Box…) - `static/lang.js` holds the plain-English and Hindi wording.
+* **Simple mode (default):** godowns, batch numbers, orders to suppliers and extra reports stay hidden until the owner turns on
+  *Settings → Extra features*.
+* **Home** starts with big buttons for daily jobs (make a bill, stock arrived, collect udhaar, add expense, add item, close the day),
+  and **Help** has step-by-step guides in both languages.
+
 ## Android app (APK)
 
 `android/` is a small native Android app (WebView) that opens the ERP server, so phone and website share the same data.

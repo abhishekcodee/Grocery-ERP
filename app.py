@@ -8,12 +8,19 @@ import re
 import secrets
 import sqlite3
 import tempfile
+import time
 from datetime import datetime, timedelta
 
 from flask import (Flask, abort, g, jsonify, render_template_string, request,
                    send_file, send_from_directory, session)
 from markupsafe import Markup
 from werkzeug.security import check_password_hash, generate_password_hash
+
+# Bills, reports and "today" follow the shop's clock, not the server's (cloud servers run on UTC).
+# IST-5:30 is India time in POSIX notation; it needs no time zone files. Another country: set APP_TZ, e.g. Asia/Dubai.
+os.environ["TZ"] = os.environ.get("APP_TZ") or "IST-5:30"
+if hasattr(time, "tzset"):  # not on Windows, where the computer's own clock is used
+    time.tzset()
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 LEGACY_DB = os.environ.get("ERP_DB", os.path.join(BASE, "grocery.db"))  # single-shop database from earlier versions

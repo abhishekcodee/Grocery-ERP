@@ -27,6 +27,8 @@ Multi-shop (multi-tenant) grocery ERP. Flask + SQLite, no build step.
   *Restore all* puts everything back, e.g. after a free-plan server reset. Each shop can also be restored on its own.
 * Sign-in tips: usernames are not case-sensitive, and staff can type the shop code or the shop name.
 
+**Time zone:** all dates and times use India time (IST), whatever the server's clock is set to. Set `APP_TZ` (e.g. `Asia/Dubai`) for another country.
+
 `DATA_DIR` defaults to `./data` (or the folder of `ERP_DB` if that is set). **It must be on persistent storage in production**
 (on Render: a disk, see below) - otherwise every restart deletes all shops.
 

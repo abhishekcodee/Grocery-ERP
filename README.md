@@ -33,11 +33,26 @@ Multi-shop (multi-tenant) grocery ERP. Flask + SQLite, no build step.
 ## Easy to use
 
 * **English / हिंदी:** switch on the login page, in the profile menu, Settings or Help. Labels use everyday words
-  (New Bill, Items, Buy Stock, Khata, Cash Box…) - `static/lang.js` holds the plain-English and Hindi wording.
+  (New Bill, Khata, Cash Box…) - `static/lang.js` holds the plain-English and Hindi wording.
 * **Simple mode (default):** godowns, batch numbers, orders to suppliers and extra reports stay hidden until the owner turns on
   *Settings → Extra features*.
-* **Home** starts with big buttons for daily jobs (make a bill, stock arrived, collect udhaar, add expense, add item, close the day),
+* The **Dashboard** starts with buttons for daily jobs (make a bill, stock arrived, collect udhaar, add expense, add item, close the day),
   and **Help** has step-by-step guides in both languages.
+
+## Interface
+
+No build step and no runtime dependencies; everything is in `static/`:
+
+| File | What it holds |
+|---|---|
+| `app.css` | Design tokens (colours, radii, shadows for light and dark), components, motion, responsive rules |
+| `ui.js` | Count-up numbers, gliding tabs, tilt and ripple, skeletons, table sorting / pages / phone cards, date-range picker |
+| `charts.js` | Small SVG chart library (area, columns, waterfall, donut, split bar, ranked bars) with tooltips and keyboard support |
+| `dashboard.js` | The dashboard. Uses only the existing API; shows an empty state when there is no data |
+| `app.js` | Every other page | 
+| `fonts/` | Anek (Latin and Devanagari), self-hosted, SIL Open Font License |
+
+All motion follows the system's *reduce motion* setting. The light theme is the default; dark mode is in the top bar.
 
 ## Android app (APK)
 

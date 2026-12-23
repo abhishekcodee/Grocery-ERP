@@ -6,3 +6,15 @@
   Cache-Control: no-cache
 /app.js
   Cache-Control: no-cache
+/app.css
+  Cache-Control: no-cache
+/ui.js
+  Cache-Control: no-cache
+/charts.js
+  Cache-Control: no-cache
+/dashboard.js
+  Cache-Control: no-cache
+/lang.js
+  Cache-Control: no-cache
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
